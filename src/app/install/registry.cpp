@@ -175,6 +175,68 @@ LSTATUS deleteKeyAndBelow(HKEY h) {
     return deleteByHandle(h);
 }
 
+// Enables SeBackupPrivilege and SeRestorePrivilege on the process token for one call and puts
+// their earlier state back afterwards. Both, so a key opened with REG_OPTION_BACKUP_RESTORE carries
+// KEY_READ (backup) as well as KEY_WRITE and DELETE (restore): one handle is checked and deleted.
+// The token is the process's, which is fine for the installer: it runs these calls on one thread.
+class BackupRestorePrivileges {
+public:
+    BackupRestorePrivileges() {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token_)) {
+            token_ = nullptr;
+            status_ = GetLastError();
+            return;
+        }
+        Privileges want{};
+        want.count = 2;
+        if (!LookupPrivilegeValueW(nullptr, SE_BACKUP_NAME, &want.p[0].Luid) ||
+            !LookupPrivilegeValueW(nullptr, SE_RESTORE_NAME, &want.p[1].Luid)) {
+            status_ = GetLastError();
+            return;
+        }
+        want.p[0].Attributes = want.p[1].Attributes = SE_PRIVILEGE_ENABLED;
+        DWORD size = 0;
+        if (!AdjustTokenPrivileges(token_, FALSE, want.get(), sizeof(previous_), previous_.get(), &size)) {
+            status_ = GetLastError();
+            return;
+        }
+        adjusted_ = true;
+        // Success with ERROR_NOT_ALL_ASSIGNED: the token does not hold one of them.
+        status_ = GetLastError() == ERROR_NOT_ALL_ASSIGNED ? ERROR_PRIVILEGE_NOT_HELD : ERROR_SUCCESS;
+    }
+    // Runs after the call has set its final status, which it must not overwrite.
+    ~BackupRestorePrivileges() {
+        const DWORD status = GetLastError();
+        if (adjusted_) AdjustTokenPrivileges(token_, FALSE, previous_.get(), 0, nullptr, nullptr);
+        if (token_) CloseHandle(token_);
+        SetLastError(status);
+    }
+    BackupRestorePrivileges(const BackupRestorePrivileges&) = delete;
+    BackupRestorePrivileges& operator=(const BackupRestorePrivileges&) = delete;
+    DWORD status() const { return status_; }
+
+private:
+    // TOKEN_PRIVILEGES with room for two entries.
+    struct Privileges {
+        DWORD count;
+        LUID_AND_ATTRIBUTES p[2];
+        TOKEN_PRIVILEGES* get() { return reinterpret_cast<TOKEN_PRIVILEGES*>(this); }
+    };
+    HANDLE token_ = nullptr;
+    Privileges previous_{};
+    bool adjusted_ = false;
+    DWORD status_ = ERROR_SUCCESS;
+};
+
+// key split at its last '\': both parts non-empty, or false.
+bool splitParent(std::wstring_view key, std::wstring& parent, std::wstring& leaf) {
+    const size_t cut = key.rfind(L'\\');
+    if (key.empty() || !validKeyPath(key) || cut == std::wstring_view::npos) return false;
+    parent.assign(key.substr(0, cut));
+    leaf.assign(key.substr(cut + 1));
+    return true;
+}
+
 class Win32Registry final : public IRegistry {
 public:
     explicit Win32Registry(HKEY root) : root_(root) {}
@@ -252,6 +314,53 @@ public:
         LSTATUS st = scanForLinks(cur.get());
         if (st == ERROR_SUCCESS) st = deleteKeyAndBelow(cur.get());
         return finish(static_cast<DWORD>(st));
+    }
+
+    bool createKeyAsRestore(std::wstring_view key) override {
+        std::wstring parentPath, leaf;
+        if (!splitParent(key, parentPath, leaf)) return finish(ERROR_INVALID_PARAMETER);
+        // Opened first and without the privileges: a missing parent is never created.
+        Key parent;
+        LSTATUS st = RegOpenKeyExW(root_, parentPath.c_str(), 0, KEY_READ, parent.out());
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        const BackupRestorePrivileges privileges;
+        if (privileges.status() != ERROR_SUCCESS) return finish(privileges.status());
+        Key k;
+        DWORD disposition = 0;
+        st = RegCreateKeyExW(parent.get(), leaf.c_str(), 0, nullptr, REG_OPTION_BACKUP_RESTORE, KEY_QUERY_VALUE, nullptr,
+                             k.out(), &disposition);
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        return finish(disposition == REG_CREATED_NEW_KEY ? ERROR_SUCCESS : ERROR_ALREADY_EXISTS);
+    }
+
+    bool deleteEmptyKeyAsRestore(std::wstring_view key) override {
+        std::wstring parentPath, leaf;
+        if (!splitParent(key, parentPath, leaf)) return finish(ERROR_INVALID_PARAMETER);
+        Key parent;
+        LSTATUS st = RegOpenKeyExW(root_, parentPath.c_str(), 0, KEY_READ, parent.out());
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        // A REG_OPTION_BACKUP_RESTORE open follows links, so the key is checked as itself first.
+        Key self;
+        st = openNoFollow(parent.get(), leaf, KEY_READ, self);
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        const BackupRestorePrivileges privileges;
+        if (privileges.status() != ERROR_SUCCESS) return finish(privileges.status());
+        Key k;
+        DWORD disposition = 0;
+        st = RegCreateKeyExW(parent.get(), leaf.c_str(), 0, nullptr, REG_OPTION_BACKUP_RESTORE, KEY_READ | DELETE, nullptr,
+                             k.out(), &disposition);
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        if (disposition == REG_CREATED_NEW_KEY) {
+            // Gone since the check: the open made a new one, which goes again.
+            deleteByHandle(k.get());
+            return finish(ERROR_FILE_NOT_FOUND);
+        }
+        DWORD subkeys = 0, values = 0;
+        st = RegQueryInfoKeyW(k.get(), nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr, nullptr,
+                              nullptr, nullptr);
+        if (st != ERROR_SUCCESS) return finish(static_cast<DWORD>(st));
+        if (subkeys != 0 || values != 0) return finish(ERROR_DIR_NOT_EMPTY);
+        return finish(static_cast<DWORD>(deleteByHandle(k.get())));
     }
 
 private:
@@ -350,6 +459,28 @@ public:
         if (!parent) return finish(ERROR_FILE_NOT_FOUND);
         const auto it = findChild(*parent, leaf);
         if (it == parent->children.end()) return finish(ERROR_FILE_NOT_FOUND);
+        parent->children.erase(it);
+        return finish(ERROR_SUCCESS);
+    }
+
+    bool createKeyAsRestore(std::wstring_view key) override {
+        std::wstring parentPath, leaf;
+        if (!splitParent(key, parentPath, leaf)) return finish(ERROR_INVALID_PARAMETER);
+        Node* parent = find(parentPath);
+        if (!parent) return finish(ERROR_FILE_NOT_FOUND);
+        if (findChild(*parent, leaf) != parent->children.end()) return finish(ERROR_ALREADY_EXISTS);
+        parent->children.emplace_back(leaf, std::make_unique<Node>());
+        return finish(ERROR_SUCCESS);
+    }
+
+    bool deleteEmptyKeyAsRestore(std::wstring_view key) override {
+        std::wstring parentPath, leaf;
+        if (!splitParent(key, parentPath, leaf)) return finish(ERROR_INVALID_PARAMETER);
+        Node* parent = find(parentPath);
+        if (!parent) return finish(ERROR_FILE_NOT_FOUND);
+        const auto it = findChild(*parent, leaf);
+        if (it == parent->children.end()) return finish(ERROR_FILE_NOT_FOUND);
+        if (!it->second->values.empty() || !it->second->children.empty()) return finish(ERROR_DIR_NOT_EMPTY);
         parent->children.erase(it);
         return finish(ERROR_SUCCESS);
     }

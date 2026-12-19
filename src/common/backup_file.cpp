@@ -168,7 +168,7 @@ bool fromTextImpl(std::string_view text, Backup& out) {
     }
 
     Backup parsed;
-    bool sawFormat = false, sawEndpoint = false;
+    bool sawFormat = false, sawEndpoint = false, sawFxKey = false;
     while (!text.empty()) {
         const size_t nl = text.find('\n');
         std::string_view line = text.substr(0, nl);
@@ -195,6 +195,12 @@ bool fromTextImpl(std::string_view text, Backup& out) {
             sawEndpoint = true;
             continue;
         }
+        if (key == "fxproperties") {
+            if (sawFxKey || value != kAbsent) return false;
+            parsed.fxKeyAbsent = true;
+            sawFxKey = true;
+            continue;
+        }
         BackupValue v;
         v.name = widen(key);
         if (!isValueName(v.name) || find(parsed, v.name) != nullptr) return false;
@@ -218,6 +224,7 @@ bool backupToText(const Backup& b, std::string& out) {
     s += "endpoint = ";
     for (const wchar_t c : b.endpointGuid) s += static_cast<char>(c);
     s += '\n';
+    if (b.fxKeyAbsent) s += "fxproperties = absent\n";
     for (const BackupValue& v : b.values) {
         for (const wchar_t c : v.name) s += static_cast<char>(c);
         s += " = ";

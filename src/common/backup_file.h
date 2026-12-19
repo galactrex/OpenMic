@@ -9,10 +9,13 @@
 //   # comment
 //   format = 1
 //   endpoint = {BBC8631A-AAFC-4C1D-9BFF-F5A4D48A6095}
+//   fxproperties = absent
 //   {d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1 = 1 7B0031004100...0000
 //   {d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5 = absent
 //
 //   - "format = 1" must be the first key, and "endpoint" (the braced endpoint GUID) appear once.
+//   - "fxproperties = absent" is optional and appears at most once, with no other value: the
+//     endpoint had no FxProperties key until OpenMic created it.
 //   - Every other key is a value name, "{fmtid},pid" with a braced GUID and a canonical decimal
 //     pid; it appears at most once (names compare case-insensitively, as in the registry).
 //   - A value is "absent" (it did not exist, so restoring means deleting it) or "<type> <hex>":
@@ -56,6 +59,9 @@ struct BackupValue {
 
 struct Backup {
     std::wstring endpointGuid;  // braced, as written
+    // OpenMic created the endpoint's FxProperties key (Windows 10 often has none), so taking
+    // OpenMic off deletes the key again when nothing else has been put in it.
+    bool fxKeyAbsent = false;
     std::vector<BackupValue> values;
 };
 

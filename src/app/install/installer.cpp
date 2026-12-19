@@ -1360,7 +1360,7 @@ public:
 
     MicResult add() {
         try {
-            if (prepare() && checkAddable() && writeBackup() && writeSettings() && writeFx(addPlan())) return succeed();
+            if (prepare() && checkAddable() && writeBackup() && writeSettings() && writeFx(addPlan(), !fxKeyExists_)) return succeed();
         } catch (const std::exception&) {
             fail(step_, ERROR_NOT_ENOUGH_MEMORY, L"out of memory or an unexpected error");
         }
@@ -1369,7 +1369,7 @@ public:
 
     MicResult remove() {
         try {
-            if (prepare() && writeFx(removePlan())) {
+            if (prepare() && writeFx(removePlan(), false, dropsKey(removePlan()))) {
                 // FxProperties is final; the files only described it.
                 journal_.clear();
                 return deleteFiles() ? succeed() : finishDirty();
@@ -1395,6 +1395,8 @@ public:
         if (!trusted_ && !holdsOurs(0, current_[0]) && !holdsOurs(1, current_[1])) return {};
         return removePlan();
     }
+    // Whether removing 'plan' also deletes the FxProperties key OpenMic created.
+    bool dropsKeyAfter(const std::vector<FxChange>& plan) { return dropsKey(plan); }
     bool hasTrustedBackup() const { return trusted_.has_value(); }
     bool dataUnsafe() const { return dataUnsafe_; }
     const std::wstring& fxKey() const { return fxKey_; }
@@ -1403,7 +1405,8 @@ public:
     // False on any failure: an unreadable or unsafe state is not reported as wiped.
     bool needsReapply() {
         try {
-            if (!prepare() || !trusted_ || !fxKeyExists_) return false;
+            if (!prepare() || !trusted_) return false;
+            if (!fxKeyExists_) return true;  // Windows dropped the whole key, OpenMic's values with it
             for (size_t i = 0; i < kRecipeCount; ++i) {
                 if (i != kModesIndex) {
                     if (!holdsOurs(i, current_[i])) return true;
@@ -1552,9 +1555,6 @@ private:
         if (now.size() != 1 || now[0].state == MicState::NotSupported)
             return fail(step_, ERROR_NOT_SUPPORTED,
                         L"OpenMic cannot go on this mic yet: its filter settings hold something OpenMic does not understand");
-        if (!fxKeyExists_)
-            return fail(step_, ERROR_NOT_SUPPORTED,
-                        L"OpenMic cannot go on this mic yet: Windows keeps no filter settings for it (HKLM\\" + fxKey_ + L")");
         return true;
     }
 
@@ -1562,6 +1562,8 @@ private:
     common::Backup newBackup() const {
         common::Backup b;
         b.endpointGuid = mic_.guid;
+        // A key OpenMic made earlier stays OpenMic's through a re-add.
+        b.fxKeyAbsent = !fxKeyExists_ || (trusted_ && trusted_->fxKeyAbsent);
         for (size_t i = 0; i < kRecipeCount; ++i) {
             const common::BackupValue* was = trusted_ ? findEntry(*trusted_, kRecipe[i]) : nullptr;
             if (holdsOurs(i, current_[i]))
@@ -1663,17 +1665,56 @@ private:
         return services_.stopAudio(audio_.stopped);
     }
 
+    // Whether the FxProperties key exists. An unreadable key counts as there: the delete that
+    // follows then reports the real error.
+    bool fxKeyThere() {
+        hklm_.valueNames(fxKey_);
+        return GetLastError() != ERROR_FILE_NOT_FOUND;
+    }
+
+    // remove: the key goes too when OpenMic created it and the plan leaves it with nothing in it.
+    // Any doubt keeps it: a key Windows has put something in is Windows' now.
+    bool dropsKey(const std::vector<FxChange>& plan) {
+        if (!trusted_ || !trusted_->fxKeyAbsent || !fxKeyExists_) return false;
+        const std::vector<std::wstring> subkeys = hklm_.subkeys(fxKey_);
+        if (GetLastError() != ERROR_SUCCESS || !subkeys.empty()) return false;
+        const std::vector<std::wstring> names = hklm_.valueNames(fxKey_);
+        if (GetLastError() != ERROR_SUCCESS) return false;
+        for (const std::wstring& name : names) {
+            const auto deleted = std::find_if(plan.begin(), plan.end(), [&](const FxChange& c) {
+                return !c.wrote && CompareStringOrdinal(c.name, -1, name.c_str(), -1, TRUE) == CSTR_EQUAL;
+            });
+            if (deleted == plan.end()) return false;
+        }
+        return true;
+    }
+
+    // Deletes the key once empty; one that is gone or holds something is fine to leave.
+    DWORD dropEmptyKey() {
+        if (hklm_.deleteEmptyKeyAsRestore(fxKey_)) return ERROR_SUCCESS;
+        const DWORD e = GetLastError();
+        return e == ERROR_DIR_NOT_EMPTY || e == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : e;
+    }
+
     // Puts back each change whose value still holds what this run wrote, with Windows Audio
     // stopped: directly when it is already down, otherwise stopped and started around the writes.
+    // A key this run created goes again once empty; one this run deleted comes back first.
     DWORD restoreFx(const std::vector<FxChange>& changes) {
         std::vector<const FxChange*> todo;
+        bool putsAny = false;
         for (const FxChange& c : changes) {
             const std::optional<RegValue> now = hklm_.get(fxKey_, c.name);
             const DWORD e = GetLastError();
             if (!now && e != ERROR_FILE_NOT_FOUND) return e;
-            if (now == c.wrote) todo.push_back(&c);
+            if (now == c.wrote) {
+                todo.push_back(&c);
+                putsAny = putsAny || c.before.has_value();
+            }
         }
-        if (todo.empty()) return ERROR_SUCCESS;
+        const bool there = fxKeyThere();
+        const bool drop = createdKey_ && there;
+        const bool remake = droppedKey_ && !there && putsAny;
+        if (todo.empty() && !drop) return ERROR_SUCCESS;
         const bool stopHere = !audio_.down;
         if (stopHere && !stopAudio()) {
             const DWORD e = GetLastError();
@@ -1681,16 +1722,23 @@ private:
             return e;
         }
         DWORD first = ERROR_SUCCESS;
+        if (remake && !hklm_.createKeyAsRestore(fxKey_) && GetLastError() != ERROR_ALREADY_EXISTS) first = GetLastError();
         for (const FxChange* c : todo)
             if (!putValue(c->name, c->before) && first == ERROR_SUCCESS) first = GetLastError();
+        if (drop) {
+            const DWORD e = dropEmptyKey();
+            if (first == ERROR_SUCCESS) first = e;
+        }
         if (stopHere && !startAudio() && first == ERROR_SUCCESS) first = ERROR_SERVICE_NOT_ACTIVE;
         return first;
     }
 
-    // Ruling 98: stop, write, start, then read back with audio running.
-    bool writeFx(const std::vector<FxChange>& plan) {
+    // Ruling 98: stop, write, start, then read back with audio running. createKey: FxProperties
+    // is missing (Windows 10 often has none) and is created first. dropKey: the key OpenMic
+    // created goes once the plan has emptied it.
+    bool writeFx(const std::vector<FxChange>& plan, bool createKey = false, bool dropKey = false) {
         step_ = InstallStep::Audio;
-        if (plan.empty()) return true;
+        if (plan.empty() && !dropKey) return true;
         journal_.add(L"start Windows Audio", [this] {
             startAudio();
             return static_cast<DWORD>(ERROR_SUCCESS);  // reported through audioStopped
@@ -1699,13 +1747,25 @@ private:
             const DWORD e = GetLastError();
             return fail(step_, e, withError(L"Windows Audio did not stop, so this mic's filter settings were not changed", e));
         }
-        journal_.add(L"restore the filter settings in HKLM\\" + fxKey_, [this, plan] { return restoreFx(plan); });
         step_ = InstallStep::Registry;
+        if (createKey) {
+            if (!hklm_.createKeyAsRestore(fxKey_)) {
+                const DWORD e = GetLastError();
+                return fail(step_, e, withError(L"cannot create HKLM\\" + fxKey_, e));
+            }
+            createdKey_ = true;
+        }
+        journal_.add(L"restore the filter settings in HKLM\\" + fxKey_, [this, plan] { return restoreFx(plan); });
         for (const FxChange& c : plan)
             if (!putValue(c.name, c.wrote)) {
                 const DWORD e = GetLastError();
                 return fail(step_, e, withError(L"cannot write HKLM\\" + fxKey_ + L" \"" + c.name + L"\"", e));
             }
+        if (dropKey) {
+            const DWORD e = dropEmptyKey();
+            if (e != ERROR_SUCCESS) return fail(step_, e, withError(L"cannot delete HKLM\\" + fxKey_, e));
+            droppedKey_ = !fxKeyThere();
+        }
         step_ = InstallStep::Audio;
         if (!startAudio()) {
             const DWORD e = GetLastError();
@@ -1748,6 +1808,8 @@ private:
     bool dataUnsafe_ = false;   // uninstalling: a data folder level failed the checks
     std::wstring backupPath_, omicPath_, fxKey_;
     bool fxKeyExists_ = false;
+    bool createdKey_ = false;  // this run created FxProperties
+    bool droppedKey_ = false;  // this run deleted FxProperties
     std::optional<RegValue> current_[kRecipeCount];
     Handle backupHeld_;  // the .backup found by prepare(), trusted or not
     std::optional<common::Backup> trusted_;
@@ -1830,6 +1892,7 @@ private:
     struct Planned {
         std::wstring guid, key;
         std::vector<FxChange> plan;
+        bool dropKey = false;  // the FxProperties key OpenMic created goes too
     };
 
     void note(DWORD e, const std::wstring& what) {
@@ -1859,10 +1922,11 @@ private:
             }
             r_.unsafeDataFolder = r_.unsafeDataFolder || run.dataUnsafe();
             std::vector<FxChange> changes = run.removalPlan();
-            if (changes.empty()) continue;
+            const bool dropKey = run.dropsKeyAfter(changes);
+            if (changes.empty() && !dropKey) continue;
             r_.mics.push_back(guid);
             if (!run.hasTrustedBackup()) r_.micsWithoutBackup.push_back(guid);
-            planned_.push_back({guid, run.fxKey(), std::move(changes)});
+            planned_.push_back({guid, run.fxKey(), std::move(changes), dropKey});
         }
         return true;
     }
@@ -1931,6 +1995,13 @@ private:
             }
 
         r_.removedAnything = true;
+        // Keys OpenMic created, now empty. One Windows has put something in since stays; a failure
+        // is reported, and the values are not put back for it.
+        for (const Planned& m : planned_) {
+            if (!m.dropKey || hklm_.deleteEmptyKeyAsRestore(m.key)) continue;
+            const DWORD e = GetLastError();
+            if (e != ERROR_DIR_NOT_EMPTY && e != ERROR_FILE_NOT_FOUND) note(e, L"cannot delete HKLM\\" + m.key);
+        }
         const auto noted = [this](DWORD e, const std::wstring& what) { note(e, what); };
         removeMachineParts(hklm_, p_, true, noted);
         removeRunValues();

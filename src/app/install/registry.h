@@ -55,6 +55,18 @@ struct IRegistry {
     // into a link while the call runs is deleted as the link itself, never its target. The
     // installer runs elevated on HKLM, where a followed link could delete someone else's tree.
     virtual bool deleteTree(std::wstring_view key) = 0;
+
+    // Creates key's last component below a parent that must already exist, past the parent's
+    // ACL: on an audio endpoint key administrators may not create subkeys, so Windows 10's
+    // endpoints without FxProperties need SeRestorePrivilege. The new key inherits the parent's
+    // ACEs, as Windows' own FxProperties keys do. Fails with ERROR_ALREADY_EXISTS when the key is
+    // there (nothing changes), ERROR_FILE_NOT_FOUND when the parent is missing, and
+    // ERROR_PRIVILEGE_NOT_HELD when the caller cannot enable the privilege.
+    virtual bool createKeyAsRestore(std::wstring_view key) = 0;
+    // Deletes one key that holds no values and no subkeys, past its ACL (SeRestorePrivilege).
+    // ERROR_DIR_NOT_EMPTY when it holds anything, ERROR_FILE_NOT_FOUND when it is missing,
+    // ERROR_REPARSE_POINT_ENCOUNTERED when it is a link.
+    virtual bool deleteEmptyKeyAsRestore(std::wstring_view key) = 0;
 };
 
 // The real registry under root (HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER, ...). OpenMic is x64

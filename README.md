@@ -3,7 +3,7 @@
 **A broadcast voice chain for your real mic, running inside Windows' own audio engine.** Every app that records through Windows' shared audio hears the processed voice: calls, streams, recordings, games. No virtual cable, no second device to pick, nothing to route.
 
 [![Download](https://img.shields.io/github/v/release/galactrex/OpenMic?include_prereleases&label=download&color=A9C9FF&labelColor=0A1226)](https://github.com/galactrex/OpenMic/releases)
-[![Windows 11](https://img.shields.io/badge/Windows-11-A9C9FF?labelColor=0A1226)](#faq)
+[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-A9C9FF?labelColor=0A1226)](#faq)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-A9C9FF?labelColor=0A1226)](LICENSE)
 
 ![OpenMic window: a live voiceprint of the mic with a six-band EQ curve over it, and the rumble cut, gate, de-esser, compressor, limiter and output stages below](assets/openmic.png)
@@ -54,7 +54,7 @@ Both run inside the Windows audio engine. OpenMic is built for one job, the mic:
 About 2.4 ms at 48 kHz, set by the limiter's lookahead.
 
 **Does it work with my mic?**
-It is tested on Windows 11 with a Focusrite interface. USB mics and interfaces without their own sound filters are the most likely to work. Some onboard mics run vendor filters in a form OpenMic can't share yet; they show "Not supported yet" and are left untouched.
+It is tested on Windows 11 with a Focusrite interface. Since 1.0.1 it also goes on Windows 10 mics that come without filter settings; Windows 10 reports are the most wanted right now. USB mics and interfaces without their own sound filters are the most likely to work. Some onboard mics run vendor filters in a form OpenMic can't share yet; they show "Not supported yet" and are left untouched.
 
 **Is it free?**
 Yes. Free and open source under GPL-3.0.
@@ -62,7 +62,7 @@ Yes. Free and open source under GPL-3.0.
 **Does it collect anything?**
 No. There is no network code in OpenMic.
 
-## Help test 1.0.0
+## Help test 1.0.1
 
 This is a pre-release, and your mic is the next test. [Open an issue](https://github.com/galactrex/OpenMic/issues) with:
 
