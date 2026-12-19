@@ -1,0 +1,4 @@
+; COM entry points only. No self-registration: the installer writes the registry keys.
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
