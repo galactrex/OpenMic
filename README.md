@@ -95,6 +95,13 @@ tools\build.ps1 -Config Release
 
 The result is `build\release\OpenMic.exe`, with the filter DLL inside it.
 
+## Code signing policy
+
+Releases are not signed for Windows yet. We are applying for free code signing provided by [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org).
+
+- **Who writes, reviews and approves releases:** [Galactrex](https://github.com/galactrex)
+- **Privacy:** Your voice never leaves your PC. While it is open, OpenMic asks GitHub about once a day whether there is a new version, and downloads it only when you click Update. It sends no ID and nothing about you, though GitHub sees your IP address, as with any download. You can turn the check off with **Look for updates** in the menu.
+
 ## License
 
 GPL-3.0 with additional terms under section 7: copies and modified versions show "Based on OpenMic by Galactrex", and forks use their own name. See [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md). The Commissioner font is under the SIL Open Font License.
