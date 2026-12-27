@@ -3,6 +3,7 @@
 #include "app/ui/overlay.h"
 #include "app/ui/strings.h"
 
+#include "app/ui/autoscreen.h"
 #include "app/ui/draw_util.h"
 #include "app/ui/meters.h"
 #include "app/ui/titlebar.h"
@@ -298,10 +299,11 @@ void drawScreen(Gfx& gfx, const Layout& l, const ScreenState& s, const ScreenExt
         rail.draw(gfx, l.width, false);
     }
     drawTopBar(gfx, l, s.top);
+    if (s.autoView.stage != AutoStage::Off) return drawAuto(gfx, l, s.autoView);
     drawVoiceprint(gfx, l.print, s.waterfall, s.params, s.activeBand, s.fs, x.cache, s.hoverBand);
     drawMeter(gfx, l.meterIn, str::kMeterIn, s.inRmsDb, s.inPeakDb);
     drawMeter(gfx, l.meterOut, str::kMeterOut, s.outRmsDb, s.outPeakDb);
-    drawChainRow(gfx, l, s.params, s.readout, s.hotStage);
+    drawChainRow(gfx, l, s.params, s.readout, s.fs, s.hotStage);
     drawVoiceMenu(gfx, l, s.top, s.menu);
 }
 
@@ -356,7 +358,8 @@ bool loadFixture(const std::wstring& dir, ScreenState& out, std::wstring& error)
     s.activeBand = int(active);
     s.top.edited = s.menu.edited = edited->boolean;
     const dsp::Voice voices[] = {dsp::Voice::Broadcast, dsp::Voice::PodcastWarm, dsp::Voice::SingerAir,
-                                 dsp::Voice::GamingClear, dsp::Voice::Flat};
+                                 dsp::Voice::GamingClear, dsp::Voice::Flat, dsp::Voice::Everyday,
+                                 dsp::Voice::Rap, dsp::Voice::LateNight};
     for (int i = 0; i < int(std::size(voices)); ++i) {
         s.menu.names.push_back(widen(dsp::voiceName(voices[i])));
         if (preset->string == dsp::voiceName(voices[i])) {
@@ -372,26 +375,25 @@ bool loadFixture(const std::wstring& dir, ScreenState& out, std::wstring& error)
 
     const Json* meters = root.get("meters");
     const Json* now = root.get("now");
-    const Json* traces = root.get("traces");
-    double inRms, inPeak, outRms, outPeak, ess, comp, lim;
-    if (!meters || !now || !traces || !number(meters->get("inRms"), inRms) || !number(meters->get("inPeak"), inPeak) ||
+    const Json* levels = root.get("levels");
+    double inRms, inPeak, outRms, outPeak, gate, ess, comp, lim;
+    if (!meters || !now || !levels || !number(meters->get("inRms"), inRms) || !number(meters->get("inPeak"), inPeak) ||
         !number(meters->get("outRms"), outRms) || !number(meters->get("outPeak"), outPeak) ||
-        !number(now->get("deesser"), ess) || !number(now->get("compressor"), comp) ||
-        !number(now->get("limiter"), lim) || !numbers(traces->get("gate"), s.readout.traces[0]) ||
-        !numbers(traces->get("deesser"), s.readout.traces[1]) ||
-        !numbers(traces->get("compressor"), s.readout.traces[2]) ||
-        !numbers(traces->get("limiter"), s.readout.traces[3])) {
-        error = L"values.json: needs meters (inRms, inPeak, outRms, outPeak), now (deesser, compressor, limiter) "
-                L"and traces (gate, deesser, compressor, limiter)";
+        !number(now->get("gate"), gate) || !number(now->get("deesserDeep"), ess) ||
+        !number(now->get("compressor"), comp) || !number(now->get("limiterDeep"), lim) ||
+        !numbers(levels->get("in"), s.readout.inLevels) || !numbers(levels->get("outPeak"), s.readout.outPeaks)) {
+        error = L"values.json: needs meters (inRms, inPeak, outRms, outPeak), now (gate, deesserDeep, compressor, "
+                L"limiterDeep) and levels (in, outPeak)";
         return false;
     }
     s.inRmsDb = float(inRms);
     s.inPeakDb = float(inPeak);
     s.outRmsDb = float(outRms);
     s.outPeakDb = float(outPeak);
-    s.readout.deesserNowDb = float(ess);
+    s.readout.gateNowDb = float(gate);
+    s.readout.deesserDeepDb = float(ess);
     s.readout.compressorNowDb = float(comp);
-    s.readout.limiterNowDb = float(lim);
+    s.readout.limiterDeepDb = float(lim);
     s.readout.outPeakDb = float(outPeak);
     out = std::move(s);
     return true;
@@ -468,8 +470,15 @@ bool renderStill(const StillOptions& opt, Image& out, std::wstring* error) {
     if (opt.adjust) opt.adjust(state);
     gfx.dc()->BeginDraw();
     drawScreen(gfx, layout, state);
-    if (!state.top.powerOn) drawPowerOffVeil(gfx, layout);
-    if (!state.readout.hearing) drawNotHearing(gfx, layout, opt.notHearing ? opt.notHearing : str::kNotHearing);
+    const bool plain = state.autoView.stage == AutoStage::Off;
+    if (plain && !state.top.powerOn) drawPowerOffVeil(gfx, layout);
+    if (plain && !state.readout.hearing) drawNotHearing(gfx, layout, opt.notHearing ? opt.notHearing : str::kNotHearing);
+    if (opt.updateButton) {
+        TitleBar rail;
+        rail.showUpdate(true);
+        rail.drawUpdate(gfx, layout.width, layout.scale, opt.updateHot);
+        rail.drawMore(gfx, layout.width, opt.menu.kind == MenuKind::App);
+    }
     drawOverlay(gfx, layout, state.top, opt.menu, opt.sheet, opt.sheetHot, opt.caret, 0.6);
     gfx.present();
     if (FAILED(gfx.lastPresentResult())) {

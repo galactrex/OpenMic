@@ -24,17 +24,18 @@ struct TitleBarLayout {
     RectF rail;
     RectF title;  // the maker's mark and name, vertically centred in the rail
     RectF more;   // the app menu's cap, left of minimise: the window's control (HTCLIENT)
+    RectF update;  // the Update button, left of the app menu's cap; empty while there is none
     RectF minimize;
     RectF maximize;
     RectF close;
 };
-TitleBarLayout titleBarLayout(float clientWidth);
+TitleBarLayout titleBarLayout(float clientWidth, bool update = false);
 
 // Pure hit test for a client point in DIPs. topResize is the depth of the top resize band (zero
 // when maximised: a maximised window has no top edge to drag). Precedence follows the native
 // caption: the resize band wins over the caps, the caps over the caption, and everything below
 // the rail is client.
-// The app menu's cap answers HTCLIENT, so its clicks reach the window.
+// The app menu's cap and the Update button answer HTCLIENT, so their clicks reach the window.
 // Returns HTTOPLEFT/HTTOP/HTTOPRIGHT, HTMINBUTTON, HTMAXBUTTON, HTCLOSE, HTCAPTION, HTCLIENT,
 // or HTNOWHERE for points outside the client area.
 LRESULT titleBarHitTest(const TitleBarLayout& layout, float clientHeight, float x, float y, float topResize);
@@ -68,6 +69,10 @@ public:
     // Draws the app menu's cap (three dots): hot under the pointer or while its menu is open.
     void drawMore(Gfx& gfx, float clientWidth, bool hot) const;
 
+    // The Update button is there only while a new version is ready.
+    void showUpdate(bool on) { update_ = on; }
+    void drawUpdate(Gfx& gfx, float clientWidth, float scale, bool hot) const;
+
     Cap hovered() const { return hovered_; }
     Cap pressed() const { return pressed_; }
 
@@ -79,6 +84,7 @@ private:
     Cap hovered_ = Cap::None;
     Cap pressed_ = Cap::None;
     bool active_ = true;
+    bool update_ = false;
     bool tracking_ = false;
     Gfx* gfx_ = nullptr;
     mutable Microsoft::WRL::ComPtr<ID2D1PathGeometry> restoreBack_;

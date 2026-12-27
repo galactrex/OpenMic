@@ -56,7 +56,7 @@ inline constexpr float kT2xl = 46.f;
 // Fixed rows and columns of the window grid.
 inline constexpr float kRail = 34.f;
 inline constexpr float kTop = 64.f;
-inline constexpr float kChain = 176.f;
+inline constexpr float kChain = 236.f;
 inline constexpr float kMeters = 64.f;
 
 // Voiceprint colour map: ink -> cobalt -> ice -> pearl -> the accent (loudest).

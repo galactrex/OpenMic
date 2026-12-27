@@ -40,7 +40,8 @@ void LiveScreen::selectMic(std::wstring_view endpointGuid, std::wstring_view dis
 }
 
 void LiveScreen::tryOpen(double nowSec) {
-    if (link_.isOpen() || mapping_.empty() || nowSec < nextOpen_) return;
+    if (link_.isOpen() || mapping_.empty() || (nowSec < nextOpen_ && !soon_)) return;
+    if (soon_ && nowSec < nextOpen_ - kReopenSec + kReopenSoonSec) return;
     nextOpen_ = nowSec + kReopenSec;
     if (link_.openMapping(mapping_)) cursor_ = 0;
 }
@@ -83,6 +84,7 @@ void LiveScreen::build() {
     for (const VoiceEntry& v : model_.voices()) s.menu.names.push_back(v.name);
     s.menu.selected = int(model_.selectedVoice());
     s.menu.edited = model_.edited();
+    s.menu.byAuto = s.top.byAuto = model_.byAuto();
     s.top.voiceName = s.menu.selected >= 0 && size_t(s.menu.selected) < s.menu.names.size()
                           ? s.menu.names[size_t(s.menu.selected)]
                           : std::wstring();
@@ -94,18 +96,27 @@ void LiveScreen::build() {
     s.inPeakDb = m.inPeakDb;
     s.outRmsDb = m.outRmsDb;
     s.outPeakDb = m.outPeakDb;
-    s.readout.deesserNowDb = m.grDb[1];
+    s.readout.gateNowDb = m.grDb[0];
     s.readout.compressorNowDb = m.grDb[2];
-    s.readout.limiterNowDb = m.grDb[3];
     s.readout.outPeakDb = m.outPeakDb;
     s.readout.hearing = hearing();
-    // The traces draw reduction as positive dB, oldest first.
     const GrHistory& h = link_.history();
-    for (size_t stage = 0; stage < 4; ++stage) {
-        std::vector<float>& t = s.readout.traces[stage];
-        t.resize(h.size());
-        for (size_t i = 0; i < h.size(); ++i) t[i] = -h.at(stage, i);
+    float ess = m.grDb[1], lim = m.grDb[3];
+    for (size_t i = 0; i < h.size(); ++i) {
+        ess = std::min(ess, h.at(1, i));
+        lim = std::min(lim, h.at(3, i));
     }
+    s.readout.deesserDeepDb = ess;
+    s.readout.limiterDeepDb = lim;
+    const LevelHistory& v = link_.levels();
+    const size_t points = link_.isOpen() ? v.size() : 0;
+    s.readout.inLevels.resize(points);
+    s.readout.outPeaks.resize(points);
+    for (size_t i = 0; i < points; ++i) {
+        s.readout.inLevels[i] = v.in(i);
+        s.readout.outPeaks[i] = v.out(i);
+    }
+    s.readout.levelPhase = points ? v.phase() : 0.f;
     s.fs = link_.sampleRate() ? double(link_.sampleRate()) : 48000.0;
 }
 

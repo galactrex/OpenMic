@@ -1,9 +1,9 @@
 #pragma once
-// Window layout of concept B, following the CSS of design/concepts/b-voiceprint.html:
+// Window layout, following the CSS of design/concepts/bottom.html (look 2):
 //   .app   grid rows: var(--rail) var(--top) minmax(0, 1fr) var(--chain)
 //   .top / .field / .chain side margins var(--s7)
 //   .field grid columns: 1fr var(--meters), gap var(--s6); .meters two columns, gap var(--s2)
-//   .chain six equal columns under a 1 px rule
+//   .bottom six equal columns, 28 apart, each a 134 tall picture over its name and value
 // Everything is in DIPs (CSS px). Only boxes are computed here; what goes inside a box that depends
 // on measured text (the top row) is placed by the code that draws it.
 #include <array>
@@ -38,23 +38,19 @@ struct Layout {
     Rect field;         // .field box (margins removed)
     Rect print;         // the voiceprint canvas
     Rect meterIn, meterOut;  // the two meter canvases (.meters padding-bottom removed)
-    Rect chain;         // .chain box; its 1 px top rule is the first row of this box
-    std::array<Rect, kStageCount> stages;   // each stage's border box, below the rule
-    std::array<Rect, kStageCount> content;  // each stage's content box (padding removed)
-    std::array<bool, kStageCount> divider;  // stage has the 1 px left rule (all but the first)
+    Rect chain;         // the bottom row
+    std::array<Rect, kStageCount> stages;  // each stage's column, the whole height of the row
+    std::array<Rect, kStageCount> faces;   // each stage's picture
 };
 
 // scale is the device pixel ratio the window is drawn at; it only changes line-box rounding.
 Layout computeLayout(float wDip, float hDip, float scale = 1.f);
 
-// Rows inside a stage's content box (.stage { grid-template-rows: auto auto 1fr; gap: var(--s1) }),
-// as baselines and the trace canvas box. The trace canvas sits in the implicit fourth row.
+// The text under a stage's picture: its name and value on one baseline, then the small line.
 struct StageRows {
-    float titleTop, titleBaseline;  // .stage h3 (t-md)
-    float valueTop, valueBaseline;  // .stage .v (t-xl, its small shares the baseline)
-    float subTop, subBaseline;      // .stage .sub (t-sm)
-    Rect trace;                     // .stage canvas, height var(--s6), at the bottom
+    float nameBaseline, subBaseline;
+    float bottom;  // of the small line
 };
-StageRows stageRows(const Rect& content, float scale);
+StageRows stageRows(const Rect& face, float scale);
 
 }  // namespace om::ui

@@ -1,0 +1,30 @@
+// Name, version and publisher shown in the file's Properties. Filled in by om_add_version() in the top CMakeLists.txt.
+#include <winver.h>
+
+1 VERSIONINFO
+FILEVERSION     @om_version_commas@
+PRODUCTVERSION  @om_version_commas@
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        @om_file_type@
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Galactrex"
+            VALUE "FileDescription",  "@om_description@"
+            VALUE "FileVersion",      "@om_version@"
+            VALUE "InternalName",     "@om_target@"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Galactrex. GPL-3.0."
+            VALUE "OriginalFilename", "@om_file_name@"
+            VALUE "ProductName",      "OpenMic"
+            VALUE "ProductVersion",   "@om_version@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

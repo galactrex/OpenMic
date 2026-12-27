@@ -65,6 +65,18 @@ constexpr int kExitCancelled = 19;
 
 }  // namespace
 
+std::wstring updateExitText(int code) {
+    switch (code) {
+    case 6:
+    case 7:
+    case 8:
+    case 10:
+    case 11:
+    case 20: return installExitText(code);
+    default: return str::fill(str::kUpdateOther, L"{n}", std::to_wstring(code));
+    }
+}
+
 bool trayFromPrefs(std::string_view text) { return text.find("tray=0") == std::string_view::npos; }
 
 const wchar_t* notHearingText(MicKind k) {
@@ -138,8 +150,10 @@ MenuView Flow::menu() {
     } else if (menu_ == MenuKind::App) {
         // The host is asked each time, so the rows always show what is set now.
         FlowHost& host = host_;
-        v.rows.push_back({str::kAppTray, L"", host.trayOn(), false, false});
+        if (updateReady()) v.rows.push_back({str::fill(str::kAppUpdateTo, L"{n}", update_)});
+        v.rows.push_back({str::kAppTray, L"", host.trayOn(), false, updateReady()});
         if (host.canStartWithWindows()) v.rows.push_back({str::kAppStartup, L"", host.startsWithWindows(), false, false});
+        if (host.canUpdate()) v.rows.push_back({str::kAppUpdates, L"", host.updatesOn(), false, false});
         v.rows.push_back({str::kAppAbout, L"", false, false, true});
         if (host.trayOn()) v.rows.push_back({str::kAppQuit, L"", false, false, false});
         v.rows.push_back({str::kAppUninstall, L"", false, false, true});
@@ -184,6 +198,11 @@ void Flow::appRow(const std::wstring& t) {
         const bool on = !host_.startsWithWindows();
         if (!host_.setStartWithWindows(on))
             problem(str::kAppStartup, str::fill(str::kStartupFailed, L"{n}", std::to_wstring(GetLastError())));
+    } else if (t == str::kAppUpdates) {
+        host_.setUpdates(!host_.updatesOn());
+        if (!host_.updatesOn()) update_.clear();
+    } else if (updateReady() && t == str::fill(str::kAppUpdateTo, L"{n}", update_)) {
+        askUpdate();
     } else if (t == str::kAppAbout) {
         sheet_ = SheetKind::About;
     } else if (t == str::kAppQuit) {
@@ -214,7 +233,7 @@ SheetView Flow::sheet() const {
     case SheetKind::None: break;
     case SheetKind::Install:
         s.title = str::kInstallTitle;
-        s.body = {str::kInstallBody, str::kPermission};
+        s.body = {str::kInstallBody, str::kInstallUpdates, str::kPermission};
         s.primary = str::kInstallButton;
         s.secondary = str::kCancel;
         break;
@@ -236,7 +255,18 @@ SheetView Flow::sheet() const {
         s.body = {str::fill(str::kUnsupportedBody, L"{name}", name)};
         s.primary = str::kClose;
         break;
+    case SheetKind::Update:
+        s.title = str::fill(str::kUpdateTitle, L"{n}", update_);
+        s.body = {str::kUpdateDrops, str::kUpdateBody, str::kPermission};
+        s.primary = str::kUpdateButton;
+        s.secondary = str::kNotNow;
+        break;
     case SheetKind::Working:
+        if (updating_) {
+            s.title = str::kUpdatingTitle;
+            s.body = {str::kUpdateBody};
+            break;
+        }
         s.title = op_ == Op::Remove ? str::kRemovingTitle : op_ == Op::Install ? str::kInstallingTitle : str::kAddingTitle;
         s.body = {str::fill(str::kWorkingBody, L"{name}", name)};
         break;
@@ -285,6 +315,40 @@ void Flow::problem(std::wstring title, std::wstring text) {
     problemTitle_ = std::move(title);
     problemText_ = std::move(text);
     sheet_ = SheetKind::Problem;
+}
+
+void Flow::setUpdate(std::wstring version, bool filterChanges) {
+    if (updating_) return;
+    update_ = std::move(version);
+    updateDrops_ = filterChanges;
+}
+
+void Flow::askUpdate() {
+    if (!updateReady() || sheetOpen()) return;
+    closeMenu();
+    if (updateDrops_)
+        sheet_ = SheetKind::Update;
+    else
+        beginUpdate();
+}
+
+void Flow::beginUpdate() {
+    updating_ = true;
+    sheet_ = SheetKind::Working;
+    host_.startUpdate();
+}
+
+void Flow::updateDone(UpdateEnd end, int exitCode) {
+    updating_ = false;
+    sheet_ = SheetKind::None;
+    switch (end) {
+    case UpdateEnd::NoDownload: return problem(str::kUpdateFailedTitle, str::kUpdateNoDownload);
+    case UpdateEnd::NotOurs: return problem(str::kUpdateFailedTitle, str::kUpdateNotOurs);
+    case UpdateEnd::NoDisk: return problem(str::kUpdateFailedTitle, str::kUpdateNoDisk);
+    case UpdateEnd::Installer:
+        if (exitCode != 0 && exitCode != kExitCancelled) problem(str::kUpdateFailedTitle, updateExitText(exitCode));
+        return;
+    }
 }
 
 void Flow::startAdd(const MicRow& m) {
@@ -385,6 +449,7 @@ void Flow::confirm() {
             problem(str::kUninstallTitle, str::fill(str::kUninstallFailed, L"{n}", std::to_wstring(GetLastError())));
         }
         break;
+    case SheetKind::Update: beginUpdate(); break;
     case SheetKind::Working: break;  // nothing to press while Windows works
     case SheetKind::NotSupported:
     case SheetKind::Problem:

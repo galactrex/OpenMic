@@ -1,6 +1,6 @@
 #pragma once
 // The row under the title rail in concept B (Om mark and wordmark, mic picker, voice picker, A/B
-// compare, power knob) and the voice menu that drops from the voice picker (picker.html, option 1).
+// Auto, A/B compare, power knob) and the voice menu that drops from the voice picker (picker.html, option 1).
 #include "app/ui/gfx.h"
 #include "app/ui/layout.h"
 
@@ -10,7 +10,7 @@
 namespace om::ui {
 
 // The top-row control under the pointer (or pressed): drawn one step brighter.
-enum class TopHot { None, Mic, Voice, A, B, Power };
+enum class TopHot { None, Mic, Voice, Auto, A, B, Power };
 
 struct TopBarState {
     std::wstring micName;
@@ -19,12 +19,16 @@ struct TopBarState {
     TopHot hot = TopHot::None;
     std::wstring voiceName;  // the selected voice
     bool edited = false;     // "edited" after it: the settings differ from the voice's
+    bool byAuto = false;     // ... and are as Auto set them: "auto" instead of "edited"
+    // While Auto listens or shows its result only the brand, the mic and the voice stay.
+    bool namesOnly = false;
 };
 
 // Where the top row's parts go, in DIPs: drawing and hit-testing both use this, so a click lands
 // on what is drawn. Each box is the part's text (or knob) box, at least kMinTargetDip tall and
 // centred on the row.
 struct TopBarGeometry {
+    std::wstring micName, voiceName;  // as drawn: cut with an ellipsis when the row is too narrow
     float markX = 0, markY = 0, wordX = 0;
     float byX = 0;  // "by Galactrex", on the wordmark's baseline
     float dividerX = 0;  // the 1 px rule between the brand and the mic picker
@@ -37,6 +41,7 @@ struct TopBarGeometry {
     float baseline15 = 0, baseline13 = 0, wordBaseline = 0;
     Rect mic;    // "Mic", the name and the chevron
     Rect voice;  // "Voice", the name, "edited" and the chevron
+    Rect autoPill;
     Rect abA, abB;
     Rect power;  // the knob
 };
@@ -50,6 +55,7 @@ struct VoiceMenuState {
     std::vector<std::wstring> names;
     int selected = -1;    // the dot and pearl text; -1 = none
     bool edited = false;  // "edited" at the right end of the selected row
+    bool byAuto = false;  // "auto" there instead
     int hot = -1;         // the lit row: a voice, names.size() for Save, -1 = none
 };
 

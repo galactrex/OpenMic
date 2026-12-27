@@ -21,6 +21,7 @@ class LiveScreen {
 public:
     // How often a closed link is tried again (the APO makes its block when a capture starts).
     static constexpr double kReopenSec = 1.0;
+    static constexpr double kReopenSoonSec = 0.05;
 
     explicit LiveScreen(std::wstring dataDir);
     LiveScreen(const LiveScreen&) = delete;
@@ -36,6 +37,8 @@ public:
     bool hearing() const { return link_.isOpen() && link_.apoAlive(); }
     UiModel& model() { return model_; }
     Link& link() { return link_; }
+    // A capture is about to start: look for the APO's block often, so it is found with it.
+    void expectSoon(bool on) { soon_ = on; }
 
 private:
     class Sink : public ParamSink {
@@ -58,6 +61,7 @@ private:
     dsp::WaterfallAnalyzer analyzer_;
     std::wstring micGuid_, micName_, mapping_;
     double nextOpen_ = 0.0;
+    bool soon_ = false;
     uint64_t cursor_ = 0;
     uint32_t analyzerFs_ = 0;
     std::vector<float> ringBuf_;

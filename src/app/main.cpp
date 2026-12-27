@@ -5,6 +5,7 @@
 //   --elevated add-mic <endpoint GUID> | remove-mic <endpoint GUID>     put OpenMic on a mic, or take it off
 //   --uninstall                                                         remove OpenMic (Apps & Features runs this)
 //   --startup                                                           the window, started at sign-in (start with Windows)
+//   --update                                                            a downloaded new version puts itself in place
 //   --elevated uninstall | finish-uninstall <handle>                    its elevated parts (installer.h)
 //   (no arguments)                                                      the window
 // Every exit code is an om::install::ExitCode.
@@ -17,9 +18,13 @@
 #include "app/install/registry.h"
 #include "app/install/services.h"
 #include "app/install/snapshot.h"
+#include "app/ui/flow.h"
 #include "app/ui/instance.h"
 #include "app/ui/still.h"
-#include "resource.h"
+#include "app/ui/strings.h"
+#include "app/update/handover.h"
+#include "app/update/updater.h"
+#include "embedded.h"
 #include "window.h"
 
 #include <windows.h>
@@ -141,17 +146,6 @@ bool processIsElevated() {
     return ok && e.TokenIsElevated != 0;
 }
 
-// The OpenMicApo.dll built into this exe. Resource memory lives as long as the process.
-std::span<const uint8_t> embeddedDll() {
-    const HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_APO_DLL), RT_RCDATA);
-    if (!res) return {};
-    const DWORD size = SizeofResource(nullptr, res);
-    const HGLOBAL loaded = LoadResource(nullptr, res);
-    const void* data = loaded ? LockResource(loaded) : nullptr;
-    if (!data || size == 0) return {};
-    return {static_cast<const uint8_t*>(data), size};
-}
-
 // <programDir>\OpenMic.exe: the copy an install replaces and an uninstall removes.
 std::wstring installedExe() {
     const om::install::InstallPaths p = om::install::realInstallPaths({}, {});
@@ -163,7 +157,7 @@ int installMode() {
         err(L"Installing needs administrator rights; nothing was changed.");
         return code(ExitCode::NotElevated);
     }
-    const std::span<const uint8_t> dll = embeddedDll();
+    const std::span<const uint8_t> dll = om::app::embeddedDll();
     if (dll.empty()) {
         err(L"This OpenMic.exe carries no OpenMicApo.dll; nothing was changed.");
         return code(ExitCode::NoEmbeddedDll);
@@ -270,6 +264,57 @@ std::wstring systemDir() {
 
 int elevatedUninstallMode(bool console);
 
+// The window of any OpenMic in this session is still there (or on its way out).
+bool windowOpen() {
+    const HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, om::ui::kInstanceMutex);
+    if (m) CloseHandle(m);
+    return m != nullptr;
+}
+
+void openInstalled() {
+    const std::wstring exe = installedExe();
+    if (!exe.empty()) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// This exe again with "--elevated install", behind the administrator prompt; its exit code.
+int installElevated() {
+    const std::wstring self = modulePath();
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.hwnd = FindWindowW(om::app::kWindowClass, nullptr);  // the prompt belongs to the window the person clicked in
+    sei.lpVerb = L"runas";
+    sei.lpFile = self.c_str();
+    sei.lpParameters = L"--elevated install";
+    sei.nShow = SW_HIDE;
+    if (self.empty()) return code(ExitCode::InstallFailed);
+    if (!ShellExecuteExW(&sei)) return code(GetLastError() == ERROR_CANCELLED ? ExitCode::Cancelled : ExitCode::InstallFailed);
+    if (!sei.hProcess) return code(ExitCode::InstallFailed);
+    DWORD result = DWORD(code(ExitCode::InstallFailed));
+    WaitForSingleObject(sei.hProcess, INFINITE);
+    GetExitCodeProcess(sei.hProcess, &result);
+    CloseHandle(sei.hProcess);
+    return int(result);
+}
+
+// --update: the new version, started by the running one from its staging folder, as the person. It
+// installs itself, which closes the old window, and then opens the installed copy again.
+int updateMode(bool console) {
+    // Held until the end, so the file Windows asks permission for is the one that runs here.
+    om::install::ModuleFile exe;
+    if (om::install::readModuleFile(GetModuleHandleW(nullptr), exe) != ERROR_SUCCESS) return code(ExitCode::ExeNotVerified);
+    om::update::Handover h;
+    h.install = installElevated;
+    h.oldWindowOpen = windowOpen;
+    h.tell = [console](int result) {
+        const std::wstring text = om::ui::updateExitText(result);
+        const bool installed = result == code(ExitCode::AudioNotRestarted);
+        tell(console, true, installed ? text : std::wstring(om::ui::str::kUpdateFailedTitle) + L". " + text);
+    };
+    h.openInstalled = openInstalled;
+    return om::update::handOver(h);
+}
+
 // --uninstall, as the person who asked for it: start this exe elevated and leave at once, so this
 // process no longer holds the program folder (Ruling 108).
 int uninstallMode(bool console) {
@@ -297,6 +342,7 @@ int uninstallMode(bool console) {
         tell(console, true, L"Could not start the uninstall (error " + std::to_wstring(e) + L"). Nothing was changed.");
         return code(ExitCode::UninstallFailed);
     }
+    om::update::clearStaging(om::update::stagingDir());
     // This person's own start-with-Windows entry; the elevated part may run as another account.
     const std::unique_ptr<om::install::IRegistry> hkcu = om::install::win32Registry(HKEY_CURRENT_USER);
     const DWORD e = om::install::removeRunValue(*hkcu, om::install::realInstallPaths({}, {}));
@@ -467,6 +513,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const bool console = bindConsole();
     if (mode == L"--render-still") return renderStillMode(argc, argv);
     if (mode == L"--snapshot" || mode == L"--junkdiff") return om::install::runSnapshotCli(argc, argv);
+    if (mode == L"--update" && argc == 2) return updateMode(console);
     if (mode == L"--uninstall" && argc == 2) return uninstallMode(console);
     if (mode == L"--elevated") {
         if (argc == 3 && std::wstring_view(argv[2]) == L"install") return installMode();

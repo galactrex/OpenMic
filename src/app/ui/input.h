@@ -18,7 +18,7 @@
 namespace om::ui {
 
 // Menu is the open voice menu's panel between its rows (a click there does nothing).
-enum class Target { None, Mic, Voice, AbA, AbB, Power, MenuVoice, SaveVoice, Menu, Band, Stage, Print };
+enum class Target { None, Mic, Voice, Auto, AbA, AbB, Power, MenuVoice, SaveVoice, Menu, Band, Stage, Print };
 
 struct Hit {
     Target target = Target::None;
@@ -32,7 +32,7 @@ struct Point {
 };
 
 struct HitMap {
-    Rect mic, voice, abA, abB, power;
+    Rect mic, voice, autoPill, abA, abB, power;
     // The voice menu, while it is open: then it is the only target.
     bool menuOpen = false;
     Rect menuPanel, menuSave;
@@ -52,7 +52,7 @@ HitMap buildHitMap(Gfx&, const Layout&, const TopBarState& top, const VoiceMenuS
                    double fs);
 Hit hitTest(const HitMap&, float x, float y);
 
-enum class Action { None, OpenMicMenu, SaveVoice };
+enum class Action { None, OpenMicMenu, SaveVoice, Auto };
 enum class Cursor { Arrow, Hand, Move, UpDown };
 
 class Input {

@@ -7,6 +7,7 @@
 #include "dsp/presets.h"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -64,6 +65,15 @@ public:
     bool saveAsNewVoice(std::wstring_view name);
     // The settings differ from the selected voice's (power aside: it is the saved on/off).
     bool edited() const;
+    // The selected voice as it is, without the person's changes.
+    const dsp::ChainParams& voiceParams() const { return voices_[voice_].params; }
+
+    // Auto's settings on the selected voice; the power stays as it is. undoAuto brings back what
+    // was there before the last applyAuto, once.
+    void applyAuto(const dsp::ChainParams&);
+    void undoAuto();
+    // The settings are still as Auto left them (power aside).
+    bool byAuto() const;
 
     // Bands. -1 = none selected.
     int selectedBand() const { return band_; }
@@ -105,6 +115,7 @@ private:
     std::vector<VoiceEntry> voices_;
     size_t voice_ = 0;
     dsp::ChainParams params_{};
+    std::optional<dsp::ChainParams> auto_, beforeAuto_;
     int band_ = -1;
     bool ab_ = false;
 

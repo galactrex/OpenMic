@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(OpenMic CXX)
+project(OpenMic CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,24 @@ function(om_use_hybrid_crt target)
                                           "$<$<CONFIG:Release>:/DEFAULTLIB:ucrt.lib>")
 endfunction()
 
+# The version lives in one place, kVersion in strings.h; the files' version details read it from there.
+set(om_version_source ${CMAKE_CURRENT_SOURCE_DIR}/src/app/ui/strings.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${om_version_source})
+file(STRINGS ${om_version_source} om_version_line REGEX "kVersion\\[\\] = L\"[0-9]+\\.[0-9]+\\.[0-9]+\"")
+if(NOT om_version_line MATCHES "([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    message(FATAL_ERROR "No kVersion like 1.2.3 in ${om_version_source}")
+endif()
+set(OM_VERSION "${CMAKE_MATCH_0}")
+
+# om_add_version(<target> <file name> <VFT_APP|VFT_DLL> <version> <description>): the name, version and
+# publisher Windows shows for the built file.
+function(om_add_version om_target om_file_name om_file_type om_version om_description)
+    string(REPLACE "." "," om_version_commas "${om_version},0")
+    set(rc ${CMAKE_CURRENT_BINARY_DIR}/${om_target}_version.rc)
+    configure_file(${PROJECT_SOURCE_DIR}/src/version.rc.in ${rc} @ONLY)
+    target_sources(${om_target} PRIVATE ${rc})
+endfunction()
+
 # The test build of the APO keeps its settings here instead of under ProgramData.
 set(OM_APO_TEST_DATA_DIR "${PROJECT_BINARY_DIR}/apo_test_data")
 
@@ -39,6 +57,9 @@ add_subdirectory(src/sys)
 add_subdirectory(src/apo)
 add_subdirectory(src/app/ui)
 add_subdirectory(src/app/install)
+add_subdirectory(src/app/update)
+add_subdirectory(src/app/tune)
+add_subdirectory(src/app/sound)
 if(OM_BUILD_APP)
     add_subdirectory(src/app)   # OpenMic.exe
 endif()
@@ -86,8 +107,8 @@ if(OM_BUILD_TESTS)
     target_compile_definitions(om_tests_apo PRIVATE NOMINMAX UNICODE _UNICODE
         OM_APO_TEST_DATA_DIR="${OM_APO_TEST_DATA_DIR}")
     add_dependencies(om_tests_apo OpenMicApo om_test_apo om_test_vendor_apo)
-    om_add_test(om_tests_ui tests/ui/test_font.cpp tests/ui/test_titlebar.cpp tests/ui/test_gfx.cpp tests/ui/test_text_style.cpp
-        tests/ui/test_render_still.cpp tests/ui/test_link.cpp tests/ui/test_waterfall.cpp tests/ui/test_model.cpp tests/ui/test_input.cpp tests/ui/test_live.cpp tests/ui/test_flow.cpp tests/ui/test_instance.cpp tests/ui/test_uia.cpp)
+    om_add_test(om_tests_ui tests/ui/test_font.cpp tests/ui/test_titlebar.cpp tests/ui/test_topbar.cpp tests/ui/test_gfx.cpp tests/ui/test_text_style.cpp
+        tests/ui/test_render_still.cpp tests/ui/test_link.cpp tests/ui/test_waterfall.cpp tests/ui/test_model.cpp tests/ui/test_input.cpp tests/ui/test_live.cpp tests/ui/test_flow.cpp tests/ui/test_instance.cpp tests/ui/test_uia.cpp tests/ui/test_autoflow.cpp)
     target_link_libraries(om_tests_ui PRIVATE omui)
     # The still test reads the committed concept stills and fixture from the source tree and writes
     # its renders (and failing-tile reports) under the build tree.
@@ -101,6 +122,15 @@ if(OM_BUILD_TESTS)
     # omsys: the tests' SecurityDescriptor helper and the data folder ACL constant.
     target_link_libraries(om_tests_install PRIVATE ominstall omsys)
     target_compile_definitions(om_tests_install PRIVATE OM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+    om_add_test(om_tests_update tests/update/test_release.cpp tests/update/test_updater.cpp tests/update/test_handover.cpp)
+    target_link_libraries(om_tests_update PRIVATE omupdate)
+
+    om_add_test(om_tests_tune tests/tune/test_tune.cpp tests/tune/test_listen.cpp)
+    target_link_libraries(om_tests_tune PRIVATE omtune)
+
+    om_add_test(om_tests_sound tests/sound/test_sound.cpp)
+    target_link_libraries(om_tests_sound PRIVATE omsound)
 
     # The probe's logic against an in-process Local\ block; main() is compiled out.
     om_add_test(om_tests_linkprobe tests/tools/test_linkprobe.cpp tests/tools/omlinkprobe.cpp)

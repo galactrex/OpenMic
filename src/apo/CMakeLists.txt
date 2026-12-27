@@ -12,5 +12,10 @@ function(om_add_apo target)
 endfunction()
 
 om_add_apo(OpenMicApo)
+# The filter has a version of its own, raised only when its code changes, and /Brepro leaves build times
+# out: the same code then gives the same bytes, so an update that does not touch the filter does not
+# restart Windows Audio.
+om_add_version(OpenMicApo OpenMicApo.dll VFT_DLL 1.0.1 "OpenMic audio filter")
+target_link_options(OpenMicApo PRIVATE "$<$<CONFIG:Release>:/Brepro>")
 om_add_apo(om_test_apo)
 target_compile_definitions(om_test_apo PRIVATE OM_APO_TEST OM_APO_TEST_DATA_DIR="${OM_APO_TEST_DATA_DIR}")

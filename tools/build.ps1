@@ -14,8 +14,13 @@ if ($Jobs -gt 2 -and -not $AllowMoreJobs) { Write-Host "-Jobs max is 2 unless -A
 [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
 $root = Split-Path -Parent $PSScriptRoot
 $preset = $Config.ToLower()
-$vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-if (-not (Test-Path $vcvars)) { Write-Host "vcvars64.bat not found: $vcvars"; exit 1 }
+# Any edition of Visual Studio 2022 with the C++ x64 tools will do.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = if (Test-Path $vswhere) {
+    & $vswhere -products * -version '[17.0,18.0)' -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
+if (-not $vs) { Write-Host 'Visual Studio 2022 or its Build Tools, with C++ x64, was not found'; exit 1 }
+$vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 
 # Import the MSVC environment into this session.
 $envDump = & cmd.exe /c "`"$vcvars`" >nul 2>nul && set"

@@ -273,6 +273,12 @@ ComPtr<IDWriteTextLayout4> Gfx::layout(TextStyle style, std::wstring_view text, 
     const float size = sizeDip > 0.f ? sizeDip : spec.size;
     if (SUCCEEDED(hr) && sizeDip > 0.f) hr = out->SetFontSize(size, all);
     if (SUCCEEDED(hr) && spec.trackingEm != 0.f) hr = out->SetCharacterSpacing(0.f, spec.trackingEm * size, 0.f, all);
+    if (SUCCEEDED(hr) && spec.tabular) {
+        ComPtr<IDWriteTypography> figures;
+        hr = dwrite_->CreateTypography(&figures);
+        if (SUCCEEDED(hr)) hr = figures->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+        if (SUCCEEDED(hr)) hr = out->SetTypography(figures.Get(), all);
+    }
     // A layout missing its spacing or figures would draw text that is subtly off the concept;
     // no layout at all is the visible failure.
     return SUCCEEDED(hr) ? out : nullptr;

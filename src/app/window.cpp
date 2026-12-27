@@ -3,7 +3,13 @@
 #include "app/install/endpoints.h"
 #include "app/install/installer.h"
 #include "app/install/registry.h"
+#include "app/update/key.h"
+#include "app/update/updater.h"
+#include "embedded.h"
 #include "resource.h"
+#include "app/ui/autoflow.h"
+#include "app/ui/autoscreen.h"
+#include "app/sound/sound.h"
 #include "app/ui/draw_util.h"
 #include "app/ui/flow.h"
 #include "app/ui/gfx.h"
@@ -25,7 +31,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstring>
+#include <ctime>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -43,8 +52,11 @@ constexpr double kCaretBlinkSec = 0.53;  // Windows' default caret blink half-pe
 // The tray icon's callback message and id.
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kTrayId = 1;
-// The tray preference: one line in the data folder, removed with it on uninstall.
+// The tray and update preferences: a few lines in the data folder, removed with it on uninstall.
 constexpr wchar_t kPrefsFile[] = L"\\app.txt";
+// The first look for an update waits until the window has settled; after that the clock is read once
+// an hour, which also spaces out new tries after a failed one.
+constexpr double kFirstCheckSec = 10.0, kCheckEverySec = 3600.0;
 constexpr DWORD kHiddenWaitMs = 500;
 constexpr float kMinWidthDip = 1100.f, kMinHeightDip = 700.f;
 constexpr float kStartWidthDip = 1440.f, kStartHeightDip = 900.f;
@@ -64,6 +76,7 @@ TopHot topHot(const Hit& h) {
     switch (h.target) {
     case Target::Mic: return TopHot::Mic;
     case Target::Voice: return TopHot::Voice;
+    case Target::Auto: return TopHot::Auto;
     case Target::AbA: return TopHot::A;
     case Target::AbB: return TopHot::B;
     case Target::Power: return TopHot::Power;
@@ -97,6 +110,15 @@ MicKind kindOf(install::MicState s) {
 
 MicRow rowOf(const install::Mic& m) { return {m.guid, m.name, kindOf(m.state)}; }
 
+// This running program's own version (strings.h).
+update::Version ownVersion() {
+    update::Version v;
+    std::string text;
+    for (const wchar_t c : std::wstring_view(str::kVersion)) text.push_back(char(c));  // digits and dots
+    update::parseVersion(text, v);
+    return v;
+}
+
 class Window;
 
 // What the flow asks of the system, for this window.
@@ -115,20 +137,56 @@ public:
     void setTray(bool on) override;
     bool startUninstall() override;
     void quit() override;
+    bool canUpdate() override;
+    bool updatesOn() override;
+    void setUpdates(bool on) override;
+    void startUpdate() override;
 
 private:
     Window& w_;
 };
 
+// What Auto asks of the system: the selected mic, a thread to think on, and the speakers.
+class Sounds : public AutoHost {
+public:
+    explicit Sounds(Window& w) : w_(w) {}
+    void openMic() override;
+    void closeMic() override;
+    bool readMic(std::vector<float>& out, double& fs, int& channels) override { return mic_.read(out, fs, channels); }
+    bool micIsRaw() override;
+    void work(std::vector<float> mono, double fs, dsp::ChainParams style) override {
+        thinking_ = std::async(std::launch::async,
+                               [mono = std::move(mono), fs, style] { return tune::makeTake(mono, fs, style); });
+    }
+    std::optional<tune::Take> worked() override {
+        if (!thinking_.valid() || thinking_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return {};
+        return thinking_.get();
+    }
+    void play(std::shared_ptr<const std::vector<float>> clip, double fs, size_t from) override {
+        player_.play(std::move(clip), fs, from);
+    }
+    void stopPlaying() override { player_.stop(); }
+    long long playedTo() override { return player_.position(); }
+    void askVoiceName() override;
+
+private:
+    Window& w_;
+    sound::Recorder mic_;
+    sound::Player player_;
+    std::future<tune::Take> thinking_;
+};
+
 // Accessible item ids (uia.h): stable for as long as an item is shown.
 namespace acc {
-constexpr int kMic = 1, kVoice = 2, kCompare = 3, kPower = 4, kMore = 5, kBand = 10, kStage = 20, kVoiceRow = 100,
-              kFlowRow = 200, kTitle = 300, kBody = 301, kField = 320, kPrimary = 321, kSecondary = 322;
+constexpr int kMic = 1, kVoice = 2, kCompare = 3, kPower = 4, kMore = 5, kUpdate = 6, kAuto = 7, kBand = 10, kStage = 20,
+              kVoiceRow = 100, kFlowRow = 200, kTitle = 300, kBody = 301, kField = 320, kPrimary = 321, kSecondary = 322,
+              kAutoText = 400, kAutoButton = 410;
 }
 
 class Window : public AccSource {
 public:
-    Window() : live_(sys::dataDir()), input_(live_.model()), host_(*this), flow_(host_, live_.model()) {}
+    Window() : live_(sys::dataDir()), input_(live_.model()), host_(*this), flow_(host_, live_.model()), sounds_(*this),
+          auto_(sounds_, live_.model()) {}
     ~Window();
 
     bool create(HINSTANCE instance, int show, bool startup);
@@ -145,12 +203,15 @@ public:
 
 private:
     friend class Host;
+    friend class Sounds;
     float scale() const { return float(GetDpiForWindow(hwnd_)) / 96.f; }
     bool visible() const { return IsWindowVisible(hwnd_) && !IsIconic(hwnd_); }
     void pickStartMic();
     void offerReapply();
     void resize();
     void pollElevated();
+    void pollUpdate();
+    void endUpdate(UpdateEnd, int exitCode = 0);
     void setTray(bool on);
     void loadPrefs();
     void savePrefs() const;
@@ -160,7 +221,14 @@ private:
         const RectF m = titleBarLayout(layout_.width).more;
         return m.left >= kS7 && m.contains(p.x, p.y);
     }
+    bool overUpdate(Point p) const {
+        return updateShown() && titleBarLayout(layout_.width, true).update.contains(p.x, p.y);
+    }
+    // Auto has the window to itself: an update would close it under the person's reading.
+    bool updateShown() const { return flow_.updateReady() && !auto_.open(); }
     void frame(bool visible);
+    void tellFocus();
+    void accAuto(std::vector<AccItem>&) const;
     void render();
     void drawFocus();
     void onAction(Action action);
@@ -184,9 +252,18 @@ private:
 
     Host host_;
     Flow flow_;
+    Sounds sounds_;
+    AutoFlow auto_;
     HANDLE elevated_ = nullptr;  // the running --elevated add-mic / remove-mic
     bool tray_ = false, trayShown_ = false;
-    bool moreHot_ = false;
+    bool moreHot_ = false, updateHot_ = false;
+    bool canUpdate_ = false;
+    update::Prefs updates_;
+    update::Worker updater_{update::fetchFromGitHub};
+    double nextCheck_ = 0.0;
+    update::Release release_;       // the newer version on offer
+    update::StagedExe staged_;      // its exe, held while installer_ runs
+    HANDLE installer_ = nullptr;    // OpenMic.exe --update of the new version; it closes this window
     bool quitting_ = false;
     bool closeWhenDone_ = false;  // closed while an add or remove ran: end once it has finished
     UINT taskbarCreated_ = 0;
@@ -227,6 +304,18 @@ std::vector<MicRow> Host::listMics() {
 void Host::selectMic(const MicRow& m) { w_.live_.selectMic(m.guid, m.name); }
 void Host::clearChainFailed() { w_.live_.link().clearChainFailed(); }
 
+void Sounds::openMic() {
+    w_.live_.expectSoon(true);
+    mic_.start(w_.live_.model().mic());
+}
+void Sounds::closeMic() {
+    mic_.stop();
+    w_.live_.expectSoon(false);
+}
+// The switch to B went into the block when it opened; a filter that runs reads it within 10 ms.
+bool Sounds::micIsRaw() { return w_.live_.hearing(); }
+void Sounds::askVoiceName() { w_.flow_.askVoiceName(); }
+
 bool Host::canStartWithWindows() {
     const install::InstallPaths p = install::realInstallPaths({}, {});
     return !p.programDir.empty() && fileExists(p.programDir + L"\\" + install::kExeName);
@@ -250,6 +339,17 @@ bool Host::setStartWithWindows(bool on) {
     return e == ERROR_SUCCESS;
 }
 
+bool Host::canUpdate() { return w_.canUpdate_; }
+bool Host::updatesOn() { return w_.updates_.on; }
+
+void Host::setUpdates(bool on) {
+    w_.updates_.on = on;
+    w_.savePrefs();
+    w_.nextCheck_ = nowSec();
+}
+
+void Host::startUpdate() { w_.updater_.download(w_.release_, update::stagingDir()); }
+
 bool Host::trayOn() { return w_.tray_; }
 
 void Host::setTray(bool on) {
@@ -271,6 +371,7 @@ bool Host::startUninstall() {
     sei.lpParameters = L"--uninstall";
     sei.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&sei)) return false;
+    update::clearStaging(update::stagingDir());
     // This process must not hold the program folder while it is removed.
     quit();
     return true;
@@ -283,6 +384,7 @@ void Host::quit() {
 
 Window::~Window() {
     if (elevated_) CloseHandle(elevated_);
+    if (installer_) CloseHandle(installer_);
 }
 
 Window* fromHwnd(HWND hwnd) { return reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)); }
@@ -331,6 +433,12 @@ bool Window::create(HINSTANCE instance, int show, bool startup) {
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     uia_ = std::make_unique<Uia>(hwnd_, *this);
     loadPrefs();
+    // Only the installed exe updates itself: a copy running from elsewhere would replace a program it is not.
+    const install::InstallPaths paths = install::realInstallPaths({}, {});
+    canUpdate_ = update::hasKey(update::kUpdateKey) && !paths.programDir.empty() &&
+                 CompareStringOrdinal(modulePath().c_str(), -1, (paths.programDir + L"\\" + install::kExeName).c_str(), -1,
+                                      TRUE) == CSTR_EQUAL;
+    nextCheck_ = nowSec() + kFirstCheckSec;
     if (tray_) setTray(true);
     pickStartMic();
     resize();
@@ -360,11 +468,12 @@ void Window::loadPrefs() {
         tray_ = trayFromPrefs("");
         return;
     }
-    char buf[32] = {};
+    char buf[256] = {};
     DWORD n = 0;
     ReadFile(f, buf, sizeof buf - 1, &n, nullptr);
     CloseHandle(f);
     tray_ = trayFromPrefs(std::string_view(buf, n));
+    updates_ = update::readPrefs(std::string_view(buf, n));
 }
 
 void Window::savePrefs() const {
@@ -375,9 +484,9 @@ void Window::savePrefs() const {
     const std::wstring path = dir + kPrefsFile;
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
-    const char* text = tray_ ? "tray=1\r\n" : "tray=0\r\n";
+    const std::string text = (tray_ ? "tray=1\r\n" : "tray=0\r\n") + update::prefsText(updates_);
     DWORD n = 0;
-    WriteFile(f, text, DWORD(std::strlen(text)), &n, nullptr);
+    WriteFile(f, text.data(), DWORD(text.size()), &n, nullptr);
     CloseHandle(f);
 }
 
@@ -456,15 +565,62 @@ void Window::pollElevated() {
     }
 }
 
+void Window::endUpdate(UpdateEnd end, int exitCode) {
+    staged_ = {};
+    update::clearStaging(update::stagingDir());
+    flow_.updateDone(end, exitCode);
+}
+
+void Window::pollUpdate() {
+    if (!canUpdate_) return;
+    if (installer_ && WaitForSingleObject(installer_, 0) == WAIT_OBJECT_0) {
+        // Still here, so the new version did not take over: declined, or it failed.
+        DWORD code = 1;
+        if (!GetExitCodeProcess(installer_, &code)) code = 1;
+        CloseHandle(installer_);
+        installer_ = nullptr;
+        endUpdate(UpdateEnd::Installer, int(code));
+    }
+    if (std::optional<update::Worker::Result> r = updater_.poll()) {
+        if (r->wasCheck) {
+            if (r->check == update::Check::Found && updates_.on) {
+                release_ = r->release;
+                const std::string v = update::versionText(release_.version);
+                update::Hash own{};
+                const bool same = update::sha256(embeddedDll(), own) && own == release_.filter;
+                flow_.setUpdate(std::wstring(v.begin(), v.end()), !same);
+            } else if (r->check == update::Check::UpToDate) {
+                // Kept only when there is nothing new, so an update that waits is found again at the next start.
+                updates_.checked = std::time(nullptr);
+                savePrefs();
+            }
+        } else if (r->download == update::Download::Ok) {
+            staged_ = std::move(r->exe);
+            installer_ = update::startStaged(staged_);
+            if (!installer_) endUpdate(UpdateEnd::NoDisk);
+        } else {
+            endUpdate(r->download == update::Download::NotOurs ? UpdateEnd::NotOurs
+                      : r->download == update::Download::Disk  ? UpdateEnd::NoDisk
+                                                               : UpdateEnd::NoDownload);
+        }
+    }
+    if (nowSec() < nextCheck_ || updater_.busy() || installer_) return;
+    nextCheck_ = nowSec() + kCheckEverySec;
+    update::clearStaging(update::stagingDir());  // what the update that started this version left
+    if (!flow_.updateReady() && update::checkDue(updates_, std::time(nullptr))) updater_.check(update::kUpdateKey, ownVersion());
+}
+
 // The id of the item with the keyboard focus, as the window shows it now.
 int Window::focusedId() {
     if (flow_.sheetOpen()) return flow_.sheet().field ? acc::kField : acc::kPrimary;
     if (flow_.menuOpen()) return acc::kFlowRow + std::max(0, flow_.menu().hot);
     if (input_.menuOpen()) return acc::kVoiceRow + std::max(0, input_.menuHot());
+    if (auto_.open()) return auto_.focus() == AutoButton::None ? acc::kAutoText : acc::kAutoButton + int(auto_.focus());
     const Focus f = input_.focus();
     switch (f.target) {
     case Target::Mic: return acc::kMic;
     case Target::Voice: return acc::kVoice;
+    case Target::Auto: return acc::kAuto;
     case Target::AbA:
     case Target::AbB: return acc::kCompare;
     case Target::Power: return acc::kPower;
@@ -508,6 +664,11 @@ std::vector<AccItem> Window::accItems() {
         }
         return v;
     }
+    if (auto_.open()) {
+        accAuto(v);
+        for (AccItem& it : v) it.focused = it.id == focus;
+        return v;
+    }
     const HitMap& m = input_.map();
     if (input_.menuOpen()) {
         const std::vector<VoiceEntry>& voices = live_.model().voices();
@@ -521,8 +682,9 @@ std::vector<AccItem> Window::accItems() {
     }
     const TopBarState& top = screen_.top;
     add({acc::kMic, AccRole::Button, str::fill(str::kAccMic, L"{name}", top.micName), m.mic});
-    add({acc::kVoice, AccRole::Button, str::fill(top.edited ? str::kAccVoiceEdited : str::kAccVoice, L"{name}", top.voiceName),
-         m.voice});
+    const wchar_t* voice = !top.edited ? str::kAccVoice : top.byAuto ? str::kAccVoiceAuto : str::kAccVoiceEdited;
+    add({acc::kVoice, AccRole::Button, str::fill(voice, L"{name}", top.voiceName), m.voice});
+    add({acc::kAuto, AccRole::Button, str::kAccAuto, m.autoPill});
     AccItem compare{acc::kCompare, AccRole::Toggle, str::kAccCompare,
                     {m.abA.x, m.abA.y, m.abB.right() - m.abA.x, m.abA.h}};
     compare.on = live_.model().abBypassed();
@@ -532,6 +694,10 @@ std::vector<AccItem> Window::accItems() {
     add(power);
     const RectF more = titleBarLayout(layout_.width).more;
     add({acc::kMore, AccRole::Button, str::kAccMore, {more.left, more.top, more.right - more.left, more.bottom - more.top}});
+    if (updateShown()) {
+        const RectF u = titleBarLayout(layout_.width, true).update;
+        add({acc::kUpdate, AccRole::Button, str::kUpdateButton, {u.left, u.top, u.right - u.left, u.bottom - u.top}});
+    }
     const dsp::ChainParams& p = live_.model().params();
     for (int b = 0; b < 8; ++b) {
         if (!m.handleOn[size_t(b)]) continue;
@@ -562,7 +728,32 @@ std::vector<AccItem> Window::accItems() {
     return v;
 }
 
+void Window::accAuto(std::vector<AccItem>& v) const {
+    const AutoView s = auto_.view();
+    const AutoMap& m = screen_.autoMap;
+    const Rect all{kS7, layout_.top.bottom(), layout_.width - 2.f * kS7, layout_.height - layout_.top.bottom()};
+    std::wstring text = s.stage == AutoStage::Refused   ? s.title + L" " + s.body
+                        : s.stage == AutoStage::Working ? std::wstring(str::kAutoWorking)
+                        : s.stage == AutoStage::Result
+                            ? std::wstring(str::kAutoBefore) + L": " + s.beforeLine + L" " + str::kAutoAfter + L": " + s.afterLine
+                            : std::wstring(str::kAutoFoot) + L" " + str::kAutoLine;
+    if (s.stage == AutoStage::Result && !s.note.empty()) text += L" " + s.note;
+    v.push_back({acc::kAutoText, AccRole::Text, text, all});
+    for (const AutoButton b : auto_.buttons()) {
+        const bool play = b == AutoButton::PlayBefore || b == AutoButton::PlayAfter;
+        AccItem it{acc::kAutoButton + int(b), play ? AccRole::Toggle : AccRole::Button,
+                   b == AutoButton::PlayBefore  ? str::kAccPlayBefore
+                   : b == AutoButton::PlayAfter ? str::kAccPlayAfter
+                                                : autoLabel(b),
+                   m[b]};
+        it.on = play && s.playing == b;
+        v.push_back(std::move(it));
+    }
+}
+
 void Window::accInvoke(int id) {
+    if (id > acc::kAutoButton) return auto_.press(AutoButton(id - acc::kAutoButton));
+    if (id == acc::kAuto) return onAction(Action::Auto);
     if (id == acc::kPrimary) return flow_.confirm();
     if (id == acc::kSecondary) return flow_.cancel();
     if (id >= acc::kFlowRow && id < acc::kTitle) return flow_.chooseRow(id - acc::kFlowRow);
@@ -570,9 +761,11 @@ void Window::accInvoke(int id) {
     if (id == acc::kMic) return flow_.openMicMenu();
     if (id == acc::kVoice) return input_.openVoiceMenu();
     if (id == acc::kMore) return flow_.openAppMenu();
+    if (id == acc::kUpdate) return flow_.askUpdate();
 }
 
 void Window::accToggle(int id) {
+    if (id > acc::kAutoButton) return auto_.press(AutoButton(id - acc::kAutoButton));
     if (id == acc::kCompare) live_.model().toggleAB();
     if (id == acc::kPower) live_.model().togglePower();
 }
@@ -607,14 +800,24 @@ void Window::resize() {
 }
 
 void Window::frame(bool isVisible) {
+    rail_.showUpdate(updateShown());
     live_.frame(nowSec(), isVisible);
+    const AutoStage was = auto_.stage();
+    auto_.tick(nowSec(), isVisible);
+    if (auto_.stage() != was) tellFocus();
     if (!isVisible) return;
     screen_ = live_.screen();
+    screen_.top.namesOnly = auto_.open();
+    screen_.autoView = auto_.view();
+    if (auto_.open()) {
+        screen_.autoMap = autoGeometry(gfx_, layout_, screen_.autoView).map;
+        auto_.setMap(screen_.autoMap);
+    }
     const Hit hot = input_.dragging() ? input_.pressed() : input_.hover();
     // While the menu is open its picker stays lit, as if pressed.
     screen_.top.hot = input_.menuOpen()                     ? TopHot::Voice
                       : flow_.menu().kind == MenuKind::Mic ? TopHot::Mic
-                      : flow_.modal()                       ? TopHot::None
+                      : flow_.modal() || auto_.open()       ? TopHot::None
                                                             : topHot(hot);
     screen_.menu.open = input_.menuOpen();
     screen_.menu.hot = input_.menuHot();
@@ -630,13 +833,14 @@ void Window::render() {
     if (layout_.width <= 0.f || layout_.height <= 0.f) return;
     gfx_.dc()->BeginDraw();
     drawScreen(gfx_, layout_, screen_, {&rail_, bool(IsZoomed(hwnd_)), &cache_});
-    if (!screen_.top.powerOn) drawPowerOffVeil(gfx_, layout_);
-    if (!live_.hearing()) {
+    if (!screen_.top.powerOn && !auto_.open()) drawPowerOffVeil(gfx_, layout_);
+    if (!live_.hearing() && !auto_.open()) {
         const MicRow* mic = flow_.selectedMic();
         drawNotHearing(gfx_, layout_, notHearingText(mic ? mic->kind : MicKind::Ours));
     }
-    if (input_.focusVisible() && !flow_.modal()) drawFocus();
+    if (input_.focusVisible() && !flow_.modal() && !auto_.open()) drawFocus();
     rail_.drawMore(gfx_, layout_.width, moreHot_ || flow_.menu().kind == MenuKind::App);
+    rail_.drawUpdate(gfx_, layout_.width, layout_.scale, updateHot_);
     const bool caret = std::fmod(nowSec(), 2.0 * kCaretBlinkSec) < kCaretBlinkSec;
     drawOverlay(gfx_, layout_, screen_.top, flow_.menu(), flow_.sheet(), flow_.sheetHot(), caret, nowSec());
     gfx_.present();
@@ -653,12 +857,17 @@ void Window::drawFocus() {
     };
     switch (f.target) {
     case Target::Mic: box(m.mic); break;
+    case Target::Auto: box(m.autoPill); break;
     case Target::AbA: box(m.abA); break;
     case Target::AbB: box(m.abB); break;
     case Target::Power: box(m.power); break;
     case Target::Voice: box(m.voice); break;
     case Target::Stage:
-        if (f.index >= 0 && f.index < kStageCount) box(layout_.content[size_t(f.index)]);
+        if (f.index >= 0 && f.index < kStageCount) {
+            Rect r = layout_.faces[size_t(f.index)];
+            r.h = stageRows(r, layout_.scale).bottom - r.y;
+            box(r);
+        }
         break;
     case Target::Band:
         if (f.index >= 0 && f.index < 8 && m.handleOn[size_t(f.index)]) {
@@ -674,7 +883,24 @@ void Window::onAction(Action action) {
     switch (action) {
     case Action::OpenMicMenu: flow_.openMicMenu(); break;
     case Action::SaveVoice: flow_.askVoiceName(); break;
+    case Action::Auto:
+        // Settings on a mic without OpenMic would change nothing anyone hears: add it first.
+        if (const MicRow* mic = flow_.selectedMic(); mic && mic->kind == MicKind::Ours) {
+            input_.pointerLeave();
+            auto_.start(nowSec());
+        } else {
+            flow_.openMicMenu();
+        }
+        break;
     case Action::None: break;
+    }
+}
+
+// Narrator follows the keyboard focus.
+void Window::tellFocus() {
+    if (const int id = focusedId(); id != accFocus_ && uia_) {
+        accFocus_ = id;
+        uia_->focusChanged(id);
     }
 }
 
@@ -713,13 +939,26 @@ LRESULT Window::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
             flow_.openAppMenu();
             return 0;
         }
+        if (overUpdate(p)) {
+            flow_.askUpdate();
+            return 0;
+        }
+        if (auto_.open()) {
+            auto_.pointerDown(p.x, p.y);
+            return 0;
+        }
         SetCapture(hwnd_);
         onAction(input_.pointerDown(p.x, p.y, (wParam & MK_SHIFT) != 0));
         return 0;
     }
     case WM_LBUTTONDBLCLK: {
         const Point p = dip(lParam);
-        if (!flow_.modal() && !overMore(p)) input_.doubleClick(p.x, p.y);
+        if (flow_.modal() || overMore(p) || overUpdate(p)) return 0;
+        // Two quick clicks on Before or After are two clicks.
+        if (auto_.open())
+            auto_.pointerDown(p.x, p.y);
+        else
+            input_.doubleClick(p.x, p.y);
         return 0;
     }
     case WM_LBUTTONUP: {
@@ -738,18 +977,22 @@ LRESULT Window::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         const Point p = dip(lParam);
         moreHot_ = overMore(p);
+        updateHot_ = overUpdate(p) && !flow_.modal();
         if (flow_.modal() && !input_.dragging()) {
             flow_.pointerMove(p.x, p.y);
             const MenuView mv = flow_.menu();
             cursor_ = (mv.kind != MenuKind::None && mv.hot >= 0) || flow_.sheetHot() ? Cursor::Hand : Cursor::Arrow;
             return 0;
         }
-        cursor_ = moreHot_ ? Cursor::Hand : input_.pointerMove(p.x, p.y);
+        if (auto_.open())
+            cursor_ = auto_.pointerMove(p.x, p.y) || moreHot_ ? Cursor::Hand : Cursor::Arrow;
+        else
+            cursor_ = moreHot_ || updateHot_ ? Cursor::Hand : input_.pointerMove(p.x, p.y);
         return 0;
     }
     case WM_MOUSELEAVE:
         trackingLeave_ = false;
-        moreHot_ = false;
+        moreHot_ = updateHot_ = false;
         input_.pointerLeave();
         return 0;
     case WM_MOUSEWHEEL: {
@@ -760,7 +1003,7 @@ LRESULT Window::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
         const int notches = wheelRest_ / WHEEL_DELTA;
         wheelRest_ -= notches * WHEEL_DELTA;
         const float s = scale();
-        if (notches && !flow_.modal())
+        if (notches && !flow_.modal() && !auto_.open())
             input_.wheel(pt.x / s, pt.y / s, notches, (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) != 0);
         return 0;
     }
@@ -777,13 +1020,11 @@ LRESULT Window::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN:
         if (flow_.modal())
             flow_.key(int(wParam));
+        else if (auto_.open())
+            auto_.key(int(wParam), GetKeyState(VK_SHIFT) < 0);
         else
             onAction(input_.key(int(wParam), GetKeyState(VK_SHIFT) < 0));
-        // Narrator follows the keyboard focus.
-        if (const int id = focusedId(); id != accFocus_ && uia_) {
-            accFocus_ = id;
-            uia_->focusChanged(id);
-        }
+        tellFocus();
         return 0;
     case WM_CHAR:
         if (flow_.sheetOpen()) flow_.typeChar(wchar_t(wParam));
@@ -806,6 +1047,7 @@ LRESULT Window::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     case WM_CLOSE:
         // B is momentary (D3): closing goes back to A, and any change still pending is written.
+        auto_.leave();
         if (live_.model().abBypassed()) live_.model().toggleAB();
         live_.model().flush();
         // With the tray on, close hides the window; Quit (or the installer) ends it. An add or
@@ -863,6 +1105,7 @@ void Window::loop() {
         }
         if (!hwnd_ || !IsWindow(hwnd_)) return;
         pollElevated();
+        pollUpdate();
         const double now = nowSec();
         if (!visible()) {
             frame(false);

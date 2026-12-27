@@ -38,6 +38,35 @@ void GrHistory::push(const std::array<float, 4>& grDb) {
     count_ = std::min(count_ + 1, kPoints);
 }
 
+void LevelHistory::add(float inRmsDb, float outPeakDb, double nowSec) {
+    if (!started_) {
+        started_ = true;
+        stepFrom_ = nowSec;
+        filling_ = {Link::kFloorDb, Link::kFloorDb};
+    }
+    // A long stall (window hidden) starts over: a stretched picture would be a lie about the past.
+    if (nowSec - stepFrom_ > kStepSec * double(kPoints)) {
+        clear();
+        add(inRmsDb, outPeakDb, nowSec);
+        return;
+    }
+    while (nowSec - stepFrom_ >= kStepSec) {
+        points_[head_] = filling_;
+        head_ = (head_ + 1) % kPoints;
+        count_ = std::min(count_ + 1, kPoints);
+        stepFrom_ += kStepSec;
+        filling_ = {Link::kFloorDb, Link::kFloorDb};
+    }
+    filling_ = {std::max(filling_[0], inRmsDb), std::max(filling_[1], outPeakDb)};
+    phase_ = std::clamp(float((nowSec - stepFrom_) / kStepSec), 0.f, 0.999f);
+}
+
+void LevelHistory::clear() {
+    head_ = count_ = 0;
+    phase_ = 0;
+    started_ = false;
+}
+
 bool Link::open(std::wstring_view endpointGuid) {
     const std::wstring name = sys::mappingName(endpointGuid);
     if (name.empty()) {
@@ -68,6 +97,7 @@ bool Link::onOpened() {
     alive_ = false;
     lastHeartbeat_ = -1e9;  // beat on the first tick
     history_.clear();
+    levels_.clear();
     nextSample_ = -1.0;
     return true;
 }
@@ -151,6 +181,7 @@ void Link::tick(double nowSec) {
                               meters_.grDb[0],  meters_.grDb[1],    meters_.grDb[2],   meters_.grDb[3]};
     }
     follow(taps, dt, nowSec);
+    levels_.add(taps.inRmsDb, taps.outPeakDb, nowSec);
 
     const double period = 1.0 / GrHistory::kRateHz;
     if (nextSample_ < 0.0) nextSample_ = nowSec + period;

@@ -3,7 +3,7 @@
 
 namespace om::dsp {
 
-enum class Voice { Broadcast, PodcastWarm, SingerAir, GamingClear, Flat };
+enum class Voice { Broadcast, PodcastWarm, SingerAir, GamingClear, Flat, Everyday, Rap, LateNight };
 
 ChainParams preset(Voice);
 const char* voiceName(Voice);

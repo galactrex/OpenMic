@@ -89,6 +89,39 @@ constexpr VoiceRow kVoices[] = {
       {BandType::HighShelf, 10000, 0.0f, 0.7f, "Air"},
       kLowCut, kHighCut},
      6500, 0, 0, 1.0f, 8, 120, 0.0f, 0.0f},
+
+    // Everyday: calls and chats, cleaned up without sounding processed.
+    {"Everyday", 80, 24, -54, -12,
+     {{BandType::LowShelf, 120, 0.5f, 0.7f, "Body"},
+      {BandType::Bell, 240, -2.0f, 1.2f, "Mud"},
+      {BandType::Bell, 1100, -0.5f, 1.0f, "Honk"},
+      {BandType::Bell, 3200, 2.0f, 0.9f, "Presence"},
+      {BandType::Bell, 6800, -1.0f, 2.0f, "Edge"},
+      {BandType::HighShelf, 10000, 1.5f, 0.7f, "Air"},
+      kLowCut, kHighCut},
+     6500, -30, -22, 2.5f, 10, 150, -1.0f, 2.0f},
+
+    // Rap: up front and even, with a fast compressor that keeps up with fast words.
+    {"Rap", 80, 24, -50, -14,
+     {{BandType::LowShelf, 120, 1.0f, 0.7f, "Body"},
+      {BandType::Bell, 240, -3.0f, 1.2f, "Mud"},
+      {BandType::Bell, 1100, -1.5f, 1.0f, "Honk"},
+      {BandType::Bell, 3200, 3.5f, 0.9f, "Presence"},
+      {BandType::Bell, 6800, -2.0f, 2.0f, "Edge"},
+      {BandType::HighShelf, 11000, 3.0f, 0.7f, "Air"},
+      kLowCut, kHighCut},
+     7000, -32, -26, 4.5f, 4, 80, -1.0f, 3.0f},
+
+    // Late night: low and close with a soft top. Speaking softly is lifted, and the gate stays low.
+    {"Late night", 60, 24, -60, -10,
+     {{BandType::LowShelf, 120, 3.0f, 0.7f, "Body"},
+      {BandType::Bell, 240, -2.0f, 1.2f, "Mud"},
+      {BandType::Bell, 1100, 0.0f, 1.0f, "Honk"},
+      {BandType::Bell, 3200, 1.0f, 0.9f, "Presence"},
+      {BandType::Bell, 6800, -3.0f, 2.0f, "Edge"},
+      {BandType::HighShelf, 10000, -1.0f, 0.7f, "Air"},
+      kLowCut, kHighCut},
+     6000, -34, -30, 3.5f, 10, 220, -1.0f, 4.0f},
 };
 
 constexpr int kVoiceCount = static_cast<int>(sizeof(kVoices) / sizeof(kVoices[0]));

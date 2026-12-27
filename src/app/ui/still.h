@@ -2,6 +2,7 @@
 // The whole concept B screen, drawn by one function, and an offscreen still of it: the app's
 // first screen rendered without a window into a PNG through WIC. Used by the fidelity test, by
 // the dev tool om_render_still.exe and (Task 16) by OpenMic.exe --render-still.
+#include "app/ui/autoflow.h"
 #include "app/ui/chainrow.h"
 #include "app/ui/flow.h"
 #include "app/ui/gfx.h"
@@ -28,6 +29,8 @@ struct ScreenState {
     ChainReadout readout;
     double fs = 48000.0;
     int hoverBand = -1, hotStage = -1;
+    AutoMap autoMap;
+    AutoView autoView;  // while it is open it takes the place of everything under the top row
 };
 
 class TitleBar;
@@ -68,6 +71,7 @@ struct StillOptions {
     SheetView sheet;
     int sheetHot = 0;
     bool caret = false;
+    bool updateButton = false, updateHot = false;  // the title bar's Update button
     // Changes the fixture's screen before drawing (silence, B, power off ...), for the state stills.
     std::function<void(ScreenState&)> adjust;
     const wchar_t* notHearing = nullptr;  // the waiting line's text; null = the default

@@ -1,5 +1,6 @@
 #include "app/ui/layout.h"
 
+#include "app/ui/text_style.h"
 #include "app/ui/tokens.h"
 
 #include <algorithm>
@@ -36,38 +37,27 @@ Layout computeLayout(float wDip, float hDip, float scale) {
     l.meterIn = {l.print.right() + kS6, l.field.y, meterW, meterH};
     l.meterOut = {l.meterIn.right() + kS2, l.field.y, meterW, meterH};
 
-    // .chain { grid-template-columns: repeat(6, 1fr); margin: 0 var(--s7); border-top: 1px }
+    // .bottom { margin: 0 var(--s7) }, .six { grid-template-columns: repeat(6, 1fr); gap: 28px }
+    constexpr float kGap = 28.f, kFace = 134.f, kFaceTop = 14.f;
     l.chain = {kS7, chainTop, std::max(0.f, W - 2 * kS7), std::max(0.f, H - chainTop)};
-    const float colW = l.chain.w / kStageCount;
-    const float stageH = std::max(0.f, l.chain.h - 1.f);
+    const float colW = std::max(0.f, (l.chain.w - kGap * (kStageCount - 1)) / kStageCount);
     for (int i = 0; i < kStageCount; ++i) {
-        const Rect s{l.chain.x + colW * i, l.chain.y + 1.f, colW, stageH};
-        l.stages[i] = s;
-        // .stage { padding: var(--s5) var(--s5) var(--s4) 0 }
-        // .stage + .stage { padding-left: var(--s5); border-left: 1px solid var(--line) }
-        l.divider[i] = i > 0;
-        const float left = i > 0 ? 1.f + kS5 : 0.f;
-        l.content[i] = {s.x + left, s.y + kS5, std::max(0.f, s.w - left - kS5), std::max(0.f, s.h - kS5 - kS4)};
+        const float x = l.chain.x + (colW + kGap) * float(i);
+        l.stages[i] = {x, l.chain.y, colW, l.chain.h};
+        l.faces[i] = {x, l.chain.y + kFaceTop, colW, kFace};
     }
     return l;
 }
 
-StageRows stageRows(const Rect& c, float scale) {
+StageRows stageRows(const Rect& face, float scale) {
+    // .ln { margin-top: 14px; align-items: baseline }: the 20 px value is the tallest on the line.
+    const LineBox value = lineBox(textSpec(TextStyle::StageValue).size, scale), name = lineBox(kTmd, scale),
+                  small = lineBox(kTsm, scale);
     StageRows r{};
-    const LineBox title = lineBox(kTmd, scale);
-    // .v holds the 32 px value and its 13 px unit on one baseline; the larger box wins both ways.
-    const LineBox value = lineBox(kTxl, scale);
-    const LineBox unit = lineBox(kTsm, scale);
-    const float vAsc = std::max(value.ascent, unit.ascent), vDesc = std::max(value.descent, unit.descent);
-    const LineBox sub = lineBox(kTsm, scale);
-    r.titleTop = c.y;
-    r.titleBaseline = r.titleTop + title.ascent;
-    r.valueTop = r.titleTop + title.height() + kS1;
-    r.valueBaseline = r.valueTop + vAsc;
-    r.subTop = r.valueTop + vAsc + vDesc + kS1;
-    r.subBaseline = r.subTop + sub.ascent;
-    // .stage canvas { height: var(--s6); align-self: end } in the last (auto) row.
-    r.trace = {c.x, c.bottom() - kS6, c.w, kS6};
+    r.nameBaseline = face.bottom() + 14.f + std::max(value.ascent, name.ascent);
+    // .nw { margin-top: 2px }
+    r.subBaseline = r.nameBaseline + std::max({value.descent, name.descent, small.descent}) + 2.f + small.ascent;
+    r.bottom = r.subBaseline + small.descent;
     return r;
 }
 

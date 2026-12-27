@@ -19,6 +19,7 @@ bool focusable(Target t) {
     switch (t) {
     case Target::Mic:
     case Target::Voice:
+    case Target::Auto:
     case Target::AbA:
     case Target::AbB:
     case Target::Power:
@@ -36,6 +37,7 @@ HitMap buildHitMap(Gfx& gfx, const Layout& l, const TopBarState& top, const Voic
     const TopBarGeometry tg = topBarGeometry(gfx, l, top);
     m.mic = tg.mic;
     m.voice = tg.voice;
+    m.autoPill = tg.autoPill;
     m.abA = tg.abA;
     m.abB = tg.abB;
     m.power = tg.power;
@@ -81,6 +83,7 @@ Hit hitTest(const HitMap& m, float x, float y) {
     if (best >= 0) return {Target::Band, best};
     if (inside(m.mic, x, y)) return {Target::Mic};
     if (inside(m.voice, x, y)) return {Target::Voice};
+    if (inside(m.autoPill, x, y)) return {Target::Auto};
     if (inside(m.abA, x, y)) return {Target::AbA};
     if (inside(m.abB, x, y)) return {Target::AbB};
     if (inside(m.power, x, y)) return {Target::Power};
@@ -112,6 +115,7 @@ Action Input::press(const Hit& h) {
     switch (h.target) {
     case Target::Mic: return Action::OpenMicMenu;
     case Target::Voice: openMenu(-1); break;
+    case Target::Auto: return Action::Auto;
     case Target::MenuVoice:
         closeMenu();
         model_.clickVoice(size_t(h.index));
@@ -220,7 +224,7 @@ void Input::wheel(float x, float y, int notches, bool shift) {
 }
 
 std::vector<Focus> Input::tabOrder() const {
-    std::vector<Focus> order{{Target::Mic}, {Target::Voice}, {Target::AbA}, {Target::AbB}, {Target::Power}};
+    std::vector<Focus> order{{Target::Mic}, {Target::Voice}, {Target::Auto}, {Target::AbA}, {Target::AbB}, {Target::Power}};
     for (int b = 0; b < 8; ++b)
         if (model_.params().bands[b].type != dsp::BandType::Off) order.push_back({Target::Band, b});
     for (int i = 0; i < kStageCount; ++i) order.push_back({Target::Stage, i});

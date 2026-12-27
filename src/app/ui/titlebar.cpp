@@ -29,6 +29,9 @@ constexpr float kClosePressedAlpha = 0.9f;
 
 constexpr float kMakerMark = 20.f, kMakerMarkAlpha = 0.86f;
 
+// The Update button: a capsule as tall as the rail allows with 6 DIP above and below.
+constexpr float kUpdateW = 72.f, kUpdateH = 22.f, kUpdateGap = kS3;
+
 constexpr float kGlyph = 10.f;  // the caps' SVG viewBox and CSS size: 1 viewBox unit = 1 DIP
 
 int resizeBandPx(HWND hwnd) {
@@ -79,14 +82,16 @@ void invalidateRail(HWND hwnd) {
 
 }  // namespace
 
-TitleBarLayout titleBarLayout(float clientWidth) {
+TitleBarLayout titleBarLayout(float clientWidth, bool update) {
     TitleBarLayout l;
     l.rail = {0.f, 0.f, clientWidth, kRail};
     l.close = {clientWidth - kS8, 0.f, clientWidth, kRail};
     l.maximize = {l.close.left - kS8, 0.f, l.close.left, kRail};
     l.minimize = {l.maximize.left - kS8, 0.f, l.maximize.left, kRail};
     l.more = {l.minimize.left - kS8, 0.f, l.minimize.left, kRail};
-    l.title = {kS7, 0.f, std::max(kS7, l.more.left), kRail};
+    if (const float right = l.more.left - kUpdateGap; update && right - kUpdateW >= kS7)
+        l.update = {right - kUpdateW, (kRail - kUpdateH) / 2.f, right, (kRail + kUpdateH) / 2.f};
+    l.title = {kS7, 0.f, std::max(kS7, l.update.right > 0.f ? l.update.left : l.more.left), kRail};
     return l;
 }
 
@@ -101,7 +106,7 @@ LRESULT titleBarHitTest(const TitleBarLayout& l, float clientHeight, float x, fl
     if (l.close.contains(x, y)) return HTCLOSE;
     if (l.maximize.contains(x, y)) return HTMAXBUTTON;
     if (l.minimize.contains(x, y)) return HTMINBUTTON;
-    if (l.more.contains(x, y)) return HTCLIENT;
+    if (l.more.contains(x, y) || l.update.contains(x, y)) return HTCLIENT;
     return HTCAPTION;
 }
 
@@ -139,7 +144,7 @@ LRESULT TitleBar::hitTest(HWND hwnd, LPARAM screenPoint) const {
     GetClientRect(hwnd, &rc);
     const float s = dipScale(hwnd);
     const float band = IsZoomed(hwnd) ? 0.f : resizeBandPx(hwnd) / s;
-    return titleBarHitTest(titleBarLayout(rc.right / s), rc.bottom / s, p.x / s, p.y / s, band);
+    return titleBarHitTest(titleBarLayout(rc.right / s, update_), rc.bottom / s, p.x / s, p.y / s, band);
 }
 
 void TitleBar::setHover(HWND hwnd, Cap cap) {
@@ -284,6 +289,18 @@ void TitleBar::drawMore(Gfx& gfx, float clientWidth, bool hot) const {
     ID2D1SolidColorBrush* b = gfx.brush(hot ? kPearl : active_ ? kDim : kUnlit);
     const float cx = (box.left + box.right) / 2.f, cy = kRail / 2.f;
     for (int i = -1; i <= 1; ++i) dc->FillEllipse({{cx + 5.f * float(i), cy}, 1.2f, 1.2f}, b);
+}
+
+void TitleBar::drawUpdate(Gfx& gfx, float clientWidth, float scale, bool hot) const {
+    ID2D1DeviceContext* dc = gfx.dc();
+    const RectF box = titleBarLayout(clientWidth, update_).update;
+    if (!dc || box.right <= box.left) return;
+    const D2D1_ROUNDED_RECT capsule{{box.left, box.top, box.right, box.bottom}, kUpdateH / 2.f, kUpdateH / 2.f};
+    dc->FillRoundedRectangle(capsule, gfx.brush(kAccent, hot ? 0.3f : 0.16f));
+    const TextRun run{TextStyle::Button, hot ? kPearl : kAccent, 1.f, kTsm};
+    const LineBox b = lineBox(kTsm, scale);
+    drawText(gfx, run, str::kUpdateButton, (box.left + box.right) / 2.f, box.top + (kUpdateH - b.height()) / 2.f + b.ascent,
+             Align::Center);
 }
 
 void TitleBar::draw(Gfx& gfx, float clientWidth, bool maximized) const {

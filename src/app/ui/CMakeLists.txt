@@ -11,6 +11,8 @@ add_custom_command(
     VERBATIM)
 
 add_library(omui STATIC
+    autoflow.cpp
+    autoscreen.cpp
     chainrow.cpp
     draw_util.cpp
     flow.cpp
@@ -38,4 +40,4 @@ target_compile_definitions(omui PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNI
 # shell32: SHAppBarMessage (auto-hide taskbar edges); windowscodecs/ole32: PNG stills through WIC;
 # dxguid: built-in Direct2D effect CLSIDs (Gaussian blur); omdsp: the EQ curve and the presets the screen shows;
 # omsys: the live link's shared-memory mapping.
-target_link_libraries(omui PUBLIC omdsp omsys d3d11 dxgi d2d1 dwrite dwmapi user32 shell32 windowscodecs ole32 oleaut32 uiautomationcore dxguid)
+target_link_libraries(omui PUBLIC omdsp omsys omtune d3d11 dxgi d2d1 dwrite dwmapi user32 shell32 windowscodecs ole32 oleaut32 uiautomationcore dxguid)

@@ -165,8 +165,8 @@ UiModel::~UiModel() { flush(); }
 
 void UiModel::loadVoices() {
     voices_.clear();
-    for (dsp::Voice v : {dsp::Voice::Flat, dsp::Voice::Broadcast, dsp::Voice::PodcastWarm, dsp::Voice::SingerAir,
-                         dsp::Voice::GamingClear})
+    for (dsp::Voice v : {dsp::Voice::Flat, dsp::Voice::Everyday, dsp::Voice::Broadcast, dsp::Voice::PodcastWarm,
+                         dsp::Voice::SingerAir, dsp::Voice::Rap, dsp::Voice::GamingClear, dsp::Voice::LateNight})
         voices_.push_back({wide(dsp::voiceName(v)), dsp::preset(v), true});
     std::vector<VoiceEntry> mine;
     WIN32_FIND_DATAW fd;
@@ -207,6 +207,7 @@ void UiModel::selectMic(std::wstring_view endpointGuid) {
             if (sameName(voices_[i].name, name)) voice_ = i;
     }
     band_ = -1;
+    auto_ = beforeAuto_ = std::nullopt;
     linkDirty_ = true;
     fileDirty_ = false;
     lastPush_ = -1e9;
@@ -222,8 +223,26 @@ void UiModel::clickVoice(size_t index) {
     if (index >= voices_.size()) return;
     voice_ = index;
     params_ = withPower(voices_[index].params, params_.enabled);
+    auto_ = beforeAuto_ = std::nullopt;
     changed();
 }
+
+void UiModel::applyAuto(const dsp::ChainParams& p) {
+    beforeAuto_ = params_;
+    params_ = withPower(p, params_.enabled);
+    changed();
+    auto_ = params_;  // as the clamp left them
+    band_ = -1;
+}
+
+void UiModel::undoAuto() {
+    if (!beforeAuto_) return;
+    params_ = withPower(*beforeAuto_, params_.enabled);
+    auto_ = beforeAuto_ = std::nullopt;
+    changed();
+}
+
+bool UiModel::byAuto() const { return auto_ && dsp::sameSettings(params_, withPower(*auto_, params_.enabled)); }
 
 bool UiModel::saveAsNewVoice(std::wstring_view name) {
     if (!plainFileName(name) || utf8(name).size() > kMaxVoiceNameBytes) return false;
@@ -252,6 +271,7 @@ bool UiModel::saveAsNewVoice(std::wstring_view name) {
     loadVoices();
     for (size_t i = 0; i < voices_.size(); ++i)
         if (!voices_[i].builtIn && sameName(voices_[i].name, name)) voice_ = i;
+    auto_ = beforeAuto_ = std::nullopt;
     // The mic's file names its voice: save that too.
     fileDirty_ = true;
     lastChange_ = now_;

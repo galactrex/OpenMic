@@ -85,12 +85,51 @@ float centredIn(float y, float h, float sizeDip, float scale) {
     return y + (h - b.height()) / 2.f + b.ascent;
 }
 
+constexpr float kMicNameMin = 96.f;
+constexpr float kPillH = 32.f, kPillPad = 14.f;
+constexpr float kNarrowDip = 1240.f;  // @media (max-width: 1240px): the row's gaps close up
+
+const wchar_t* voiceTag(bool byAuto) { return byAuto ? str::kByAuto : str::kEdited; }
+
+// The picker name as it fits in maxW: whole, or its longest start with an ellipsis.
+std::wstring fitted(Gfx& gfx, const std::wstring& name, float maxW) {
+    if (textWidth(gfx, {TextStyle::Mic}, name) <= maxW) return name;
+    const auto cut = [&](std::size_t n) {
+        if (n > 0 && IS_HIGH_SURROGATE(name[n - 1])) --n;
+        while (n > 0 && name[n - 1] == L' ') --n;
+        return name.substr(0, n) + L'\u2026';
+    };
+    std::size_t lo = 0, hi = name.size();  // cut(lo) fits, or is the ellipsis alone
+    while (hi - lo > 1) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        (textWidth(gfx, {TextStyle::Mic}, cut(mid)) <= maxW ? lo : hi) = mid;
+    }
+    return cut(lo);
+}
+
 }  // namespace
 
 TopBarGeometry topBarGeometry(Gfx& gfx, const Layout& l, const TopBarState& st) {
     TopBarGeometry g;
     const float left = l.top.x + kS7, right = l.top.right() - kS7;  // .top { padding: 0 var(--s7) }
     const float lh15 = lineBox(kTmd, l.scale).height();
+    const float gap = l.width > kNarrowDip ? kS6 : kS5;
+
+    // Right side, laid out from the right edge: .power, the 40 px knob alone, then .ab (A, B,
+    // Compare with var(--s5) gaps) var(--s6) before it.
+    g.knobX = right - kS7;
+    g.power = rowBox(l, g.knobX, kS7, kS7);
+
+    // The heard side is set in the AbOn style; widths follow the style each letter is drawn in.
+    g.wA = textWidth(gfx, {st.bypassed ? TextStyle::AbOff : TextStyle::AbOn}, L"A");
+    g.wB = textWidth(gfx, {st.bypassed ? TextStyle::AbOn : TextStyle::AbOff}, L"B");
+    const float wC = textWidth(gfx, {TextStyle::AbOff}, str::kCompare);
+    g.abX = g.knobX - gap - (g.wA + kS5 + g.wB + kS5 + wC);
+    g.bX = g.abX + g.wA + kS5;
+    g.compareX = g.bX + g.wB + kS5;
+    // Each letter's box reaches halfway into the gaps around it, so the small letters are easy to hit.
+    g.abA = rowBox(l, g.abX - kS5 / 2.f, g.wA + kS5, lh15);
+    g.abB = rowBox(l, g.bX - kS5 / 2.f, g.wB + kS5, lh15);
 
     // .brand: the 32 px Om, var(--s3), then .word "OpenMic", both centred on the row.
     // The ring, not the mark's box, meets the gutter like the text edges below it (.brand svg { margin-left }).
@@ -105,41 +144,39 @@ TopBarGeometry topBarGeometry(Gfx& gfx, const Layout& l, const TopBarState& st) 
     // .mic, var(--s6) after the brand: a 1 px var(--line) rule 28 px tall (border-left), then
     // var(--s6) of padding before "Mic", the device name and a chevron, gap var(--s3).
     g.baseline15 = centredBaseline(l, kTmd);
-    g.dividerX = wordEnd + kS6;
-    g.micLabelX = g.dividerX + 1.f + kS6;
+    g.dividerX = wordEnd + gap;
+    g.micLabelX = g.dividerX + 1.f + gap;
     g.micNameX = g.micLabelX + textWidth(gfx, {TextStyle::Button}, str::kMicLabel) + kS3;
-    g.chevronX = g.micNameX + textWidth(gfx, {TextStyle::Mic}, st.micName) + kS3;
+    // What is left for the two names once the voice picker's other parts and Auto (below) end a gap
+    // before "A". The mic's name gives way first, down to kMicNameMin; then the voice's.
+    const float voiceLabelW = textWidth(gfx, {TextStyle::Button}, str::kVoiceLabel);
+    const float editedW = st.edited ? textWidth(gfx, {TextStyle::Edited}, voiceTag(st.byAuto)) + kS3 : 0.f;
+    const float pillW = 2.f * kPillPad + textWidth(gfx, {TextStyle::Pill}, str::kAuto);
+    const float room = g.abX - gap - (gap - kS2 + pillW) - g.micNameX -
+                       (kS3 + 12.f + gap + 1.f + gap + voiceLabelW + kS3 + kS3 + editedW + 12.f);
+    const float voiceNatural = textWidth(gfx, {TextStyle::Mic}, st.voiceName);
+    g.micName = fitted(gfx, st.micName, std::max(kMicNameMin, room - voiceNatural));
+    const float micW = textWidth(gfx, {TextStyle::Mic}, g.micName);
+    g.voiceName = fitted(gfx, st.voiceName, room - micW);
+    g.chevronX = g.micNameX + micW + kS3;
     g.mic = rowBox(l, g.micLabelX, g.chevronX + 12.f - g.micLabelX, lh15);
 
     // .voice, var(--s6) after .mic, built the same way: "Voice", the voice's name, "edited" while
     // the settings differ from it (13 px, centred on the row like the rest), and the chevron.
     g.baseline13 = centredBaseline(l, kTsm);
-    g.voiceDividerX = g.chevronX + 12.f + kS6;
-    g.voiceLabelX = g.voiceDividerX + 1.f + kS6;
-    g.voiceNameX = g.voiceLabelX + textWidth(gfx, {TextStyle::Button}, str::kVoiceLabel) + kS3;
-    float vx = g.voiceNameX + textWidth(gfx, {TextStyle::Mic}, st.voiceName) + kS3;
+    g.voiceDividerX = g.chevronX + 12.f + gap;
+    g.voiceLabelX = g.voiceDividerX + 1.f + gap;
+    g.voiceNameX = g.voiceLabelX + voiceLabelW + kS3;
+    float vx = g.voiceNameX + textWidth(gfx, {TextStyle::Mic}, g.voiceName) + kS3;
     if (st.edited) {
         g.voiceEditedX = vx;
-        vx += textWidth(gfx, {TextStyle::Edited}, str::kEdited) + kS3;
+        vx += editedW;
     }
     g.voiceChevronX = vx;
     g.voice = rowBox(l, g.voiceLabelX, vx + 12.f - g.voiceLabelX, lh15);
+    // .btn { height: 32px; padding: 0 14px; margin-left: -8px }: Auto belongs to the voice before it.
+    g.autoPill = rowBox(l, vx + 12.f + gap - kS2, pillW, kPillH);
 
-    // Right side, laid out from the right edge: .power, the 40 px knob alone, then .ab (A, B,
-    // Compare with var(--s5) gaps) var(--s6) before it.
-    g.knobX = right - kS7;
-    g.power = rowBox(l, g.knobX, kS7, kS7);
-
-    // The heard side is set in the AbOn style; widths follow the style each letter is drawn in.
-    g.wA = textWidth(gfx, {st.bypassed ? TextStyle::AbOff : TextStyle::AbOn}, L"A");
-    g.wB = textWidth(gfx, {st.bypassed ? TextStyle::AbOn : TextStyle::AbOff}, L"B");
-    const float wC = textWidth(gfx, {TextStyle::AbOff}, str::kCompare);
-    g.abX = g.knobX - kS6 - (g.wA + kS5 + g.wB + kS5 + wC);
-    g.bX = g.abX + g.wA + kS5;
-    g.compareX = g.bX + g.wB + kS5;
-    // Each letter's box reaches halfway into the gaps around it, so the small letters are easy to hit.
-    g.abA = rowBox(l, g.abX - kS5 / 2.f, g.wA + kS5, lh15);
-    g.abB = rowBox(l, g.bX - kS5 / 2.f, g.wB + kS5, lh15);
     return g;
 }
 
@@ -155,15 +192,22 @@ void drawTopBar(Gfx& gfx, const Layout& l, const TopBarState& st) {
     drawDivider(gfx, l, g.dividerX);
     const std::uint32_t micInk = st.hot == TopHot::Mic ? kPearl : kMist;
     drawText(gfx, {TextStyle::Button, micInk}, str::kMicLabel, g.micLabelX, g.baseline15);
-    drawText(gfx, {TextStyle::Mic, kPearl}, st.micName, g.micNameX, g.baseline15);
-    drawChevron(gfx, l, g.chevronX, micInk);
+    drawText(gfx, {TextStyle::Mic, kPearl}, g.micName, g.micNameX, g.baseline15);
+    if (!st.namesOnly) drawChevron(gfx, l, g.chevronX, micInk);
 
     drawDivider(gfx, l, g.voiceDividerX);
     const std::uint32_t voiceInk = st.hot == TopHot::Voice ? kPearl : kMist;
     drawText(gfx, {TextStyle::Button, voiceInk}, str::kVoiceLabel, g.voiceLabelX, g.baseline15);
-    drawText(gfx, {TextStyle::Mic, kPearl}, st.voiceName, g.voiceNameX, g.baseline15);
-    if (st.edited) drawText(gfx, {TextStyle::Edited, kAccent}, str::kEdited, g.voiceEditedX, g.baseline13);
+    drawText(gfx, {TextStyle::Mic, kPearl}, g.voiceName, g.voiceNameX, g.baseline15);
+    if (st.edited) drawText(gfx, {TextStyle::Edited, kAccent}, voiceTag(st.byAuto), g.voiceEditedX, g.baseline13);
+    if (st.namesOnly) return;
     drawChevron(gfx, l, g.voiceChevronX, voiceInk);
+
+    const bool hotPill = st.hot == TopHot::Auto;
+    dc->FillRoundedRectangle(grown(g.autoPill, kPillH / 2.f, 0.f), gfx.brush(hotPill ? kKnobHi : kKnobLo));
+    dc->DrawRoundedRectangle(grown(g.autoPill, kPillH / 2.f, -0.5f), gfx.brush(hotPill ? kUnlit : kEdge), 1.f);
+    drawText(gfx, {TextStyle::Pill, kPearl}, str::kAuto, g.autoPill.x + kPillPad,
+             centredIn(g.autoPill.y, g.autoPill.h, textSpec(TextStyle::Pill).size, l.scale));
 
     const float knob = kS7;
     const D2D1_POINT_2F c{g.knobX + knob / 2.f, l.top.y + l.top.h / 2.f};
@@ -206,18 +250,20 @@ VoiceMenuGeometry voiceMenuGeometry(Gfx& gfx, const Layout& l, const TopBarGeome
     float content = textWidth(gfx, {TextStyle::Button}, str::kSaveVoiceRow);
     for (std::size_t i = 0; i < st.names.size(); ++i) {
         float w = textWidth(gfx, {TextStyle::Button}, st.names[i]);
-        if (int(i) == st.selected && st.edited) w += kS3 + textWidth(gfx, {TextStyle::Edited}, str::kEdited);
+        if (int(i) == st.selected && st.edited) w += kS3 + textWidth(gfx, {TextStyle::Edited}, voiceTag(st.byAuto));
         content = std::max(content, w);
     }
     const float w = std::max(kMenuMinWidthDip, 2.f * kPad + textX + content + kS3);
     const float n = float(st.names.size());
-    const float h = 2.f * kPad + kMenuRowDip * n + 2.f * kRuleGap + 1.f + kMenuRowDip;
-    g.panel = {tg.voiceLabelX, l.top.y + l.top.h / 2.f + kDivider / 2.f + kS3, w, h};
+    const float top = l.top.y + l.top.h / 2.f + kDivider / 2.f + kS3, rest = 2.f * kPad + 2.f * kRuleGap + 1.f;
+    // Many saved voices: the rows close up so that the last one stays inside the window.
+    const float rowH = std::clamp((l.height - kS3 - top - rest) / (n + 1.f), 20.f, kMenuRowDip);
+    g.panel = {tg.voiceLabelX, top, w, rest + rowH * (n + 1.f)};
     float y = g.panel.y + kPad;
-    for (std::size_t i = 0; i < st.names.size(); ++i, y += kMenuRowDip)
-        g.items.push_back({g.panel.x + kPad, y, w - 2.f * kPad, kMenuRowDip});
+    for (std::size_t i = 0; i < st.names.size(); ++i, y += rowH)
+        g.items.push_back({g.panel.x + kPad, y, w - 2.f * kPad, rowH});
     g.ruleY = y + kRuleGap;
-    g.save = {g.panel.x + kPad, g.ruleY + 1.f + kRuleGap, w - 2.f * kPad, kMenuRowDip};
+    g.save = {g.panel.x + kPad, g.ruleY + 1.f + kRuleGap, w - 2.f * kPad, rowH};
     return g;
 }
 
@@ -255,7 +301,7 @@ void drawVoiceMenu(Gfx& gfx, const Layout& l, const TopBarState& top, const Voic
         drawText(gfx, {TextStyle::Button, lit || on ? kPearl : kMist}, text, r.x + textX,
                  centredIn(r.y, r.h, kTmd, l.scale));
         if (edited)
-            drawText(gfx, {TextStyle::Edited, kAccent}, str::kEdited, r.right() - kS3, centredIn(r.y, r.h, kTsm, l.scale),
+            drawText(gfx, {TextStyle::Edited, kAccent}, voiceTag(st.byAuto), r.right() - kS3, centredIn(r.y, r.h, kTsm, l.scale),
                      Align::Right);
     };
     for (std::size_t i = 0; i < g.items.size(); ++i) {

@@ -37,6 +37,30 @@ private:
     size_t head_ = 0, count_ = 0;  // head_: where the next point goes
 };
 
+// The level going in (RMS) and the peaks coming out over the last seconds: the loudest of every
+// kStepSec, plus the step still filling. One point is one bar of the bottom row's pictures.
+class LevelHistory {
+public:
+    static constexpr double kStepSec = 0.075;
+    static constexpr size_t kPoints = 160;
+    void add(float inRmsDb, float outPeakDb, double nowSec);
+    void clear();
+    // Finished points, then the one filling: size() is 0 before the first add.
+    size_t size() const { return started_ ? count_ + 1 : 0; }
+    float in(size_t i) const { return i < count_ ? points_[at(i)][0] : filling_[0]; }
+    float out(size_t i) const { return i < count_ ? points_[at(i)][1] : filling_[1]; }
+    float phase() const { return phase_; }  // how far the filling step has come, 0..1
+
+private:
+    size_t at(size_t i) const { return (head_ + kPoints - count_ + i) % kPoints; }
+    std::array<std::array<float, 2>, kPoints> points_{};
+    std::array<float, 2> filling_{};
+    size_t head_ = 0, count_ = 0;
+    double stepFrom_ = 0;
+    float phase_ = 0;
+    bool started_ = false;
+};
+
 class Link {
 public:
     static constexpr float kFloorDb = -120.0f;    // what the chain reports for silence
@@ -72,6 +96,7 @@ public:
 
     const Meters& meters() const { return meters_; }
     const GrHistory& history() const { return history_; }
+    const LevelHistory& levels() const { return levels_; }
 
     // Copies the mono post-chain frames from cursor on, at most maxFrames, and moves cursor past
     // them. A reader that fell more than the ring behind (or whose cursor is from another block)
@@ -104,6 +129,7 @@ private:
 
     Meters meters_{kFloorDb, kFloorDb, kFloorDb, kFloorDb, {0, 0, 0, 0}};
     GrHistory history_;
+    LevelHistory levels_;
     std::array<float, 4> grSinceSample_{0, 0, 0, 0};  // deepest reduction since the last history point
     double lastTick_ = -1.0, nextSample_ = -1.0, lastHeartbeat_ = -1e9;
     std::array<double, 2> peakHoldUntil_{0, 0};  // in, out

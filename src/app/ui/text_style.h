@@ -14,10 +14,10 @@ enum class TextStyle {
     Maker,         // .maker               "Galactrex" in the rail
     Mic,           // .mic b               the mic's name ("Mic" itself is Button)
     Edited,        // .voice small         "edited" after the voice's name
-    StageTitle,    // .stage h3
-    StageValue,    // .stage .v
-    StageUnit,     // .stage .v small
-    StageSub,      // .stage .sub
+    StageTitle,    // .nm                  a stage's name
+    StageValue,    // .vl                  its value
+    StageUnit,     // .vl small            the value's unit
+    StageSub,      // .nw                  the small line under them
     Axis,          // canvas '400 12px'    frequency and dB labels, rumble label
     BandLabel,     // canvas '500 13px'    band names; kAccent on the active band
     BandReadout,   // canvas '400 12.5px'  active band readout
@@ -25,8 +25,11 @@ enum class TextStyle {
     Button,        // .mic, .voice ("Mic", "Voice") and the voice menu's rows: 15 px regular, mist
     AbOn,          // .ab b                the side being heard ("A"), pearl 560
     AbOff,         // .ab span             the other side and "Compare", dim
+    Pill,          // .btn                 "Auto"
+    ReadAloud,     // .say                 the sentence Auto asks for
+    Side,          // .side h2             "Before", "After"
 };
-inline constexpr int kTextStyleCount = 15;
+inline constexpr int kTextStyleCount = 18;
 
 struct TextSpec {
     float size;        // DIPs
@@ -35,6 +38,7 @@ struct TextSpec {
     float volm;        // VOLM axis
     float trackingEm;  // CSS letter-spacing in em, added after every character like Chrome does
     std::uint32_t color;
+    bool tabular = false;  // figures of one width (tnum), so a changing number does not shake
 };
 
 constexpr TextSpec textSpec(TextStyle s) {
@@ -47,24 +51,15 @@ constexpr TextSpec textSpec(TextStyle s) {
         case TextStyle::Mic: return {kTmd, 520.f, 0.f, 0.f, 0.f, kPearl};
         // .voice small { font-size: var(--t-sm); color: var(--accent) }, weight and axes from body
         case TextStyle::Edited: return {kTsm, 400.f, 0.f, 0.f, 0.f, kAccent};
-        // .stage h3 { font-size: var(--t-md); font-weight: 500; color: var(--mist) }
+        // design/concepts/bottom.html, look 2. .bottom { font-variant-numeric: tabular-nums }
+        // .nm { font-size: var(--t-md); font-weight: 500; color: var(--mist) }
         case TextStyle::StageTitle: return {kTmd, 500.f, 0.f, 0.f, 0.f, kMist};
-        // .stage .v { font-size: var(--t-xl); font-weight: 300; 'FLAR' 60, 'VOLM' 0;
-        //             font-variant-numeric: tabular-nums lining-nums; letter-spacing: -0.01em }
-        // Figures are proportional, not tabular: the approved stills show proportional figures (a
-        // Chrome render of the concept with tabular-nums switched off matches their chain row
-        // exactly). The likely reason is that the Commissioner Google Fonts served the concept
-        // carries no tnum feature, so Chrome could not apply tabular-nums. lining-nums is moot
-        // (the font has no lnum; its default figures are lining). So no TextSpec carries figure
-        // settings. Proportional figures change width as a value moves; the live screen holds
-        // them in a fixed-width box instead (Task 23).
-        case TextStyle::StageValue: return {kTxl, 300.f, 60.f, 0.f, -0.01f, kPearl};
-        // .stage .v small { 'FLAR' 0, 'VOLM' 0; font-size: var(--t-sm); color: var(--mist); letter-spacing: 0 },
-        // weight 300 and the numeric variants inherited from .v (proportional, as above)
-        case TextStyle::StageUnit: return {kTsm, 300.f, 0.f, 0.f, 0.f, kMist};
-        // .stage .sub { font-size: var(--t-sm); color: var(--dim); font-variant-numeric: tabular-nums },
-        // proportional as approved (see StageValue)
-        case TextStyle::StageSub: return {kTsm, 400.f, 0.f, 0.f, 0.f, kDim};
+        // .vl { font-size: 20px; font-weight: 340; 'FLAR' 60, 'VOLM' 0; color: var(--pearl) }
+        case TextStyle::StageValue: return {20.f, 340.f, 60.f, 0.f, 0.f, kPearl, true};
+        // .vl small { font-size: var(--t-sm); 'FLAR' 0, 'VOLM' 0; color: var(--mist); font-weight: 400 }
+        case TextStyle::StageUnit: return {kTsm, 400.f, 0.f, 0.f, 0.f, kMist, true};
+        // .nw { font-size: var(--t-sm); color: var(--dim) }
+        case TextStyle::StageSub: return {kTsm, 400.f, 0.f, 0.f, 0.f, kDim, true};
         // g.font = '400 12px Commissioner'; fillStyle '#7D89A9'
         case TextStyle::Axis: return {kTxs, 400.f, 0.f, 0.f, 0.f, kDim};
         // g.font = '500 13px Commissioner'; fillStyle '#A9B3CC' (active '#A9C9FF')
@@ -80,6 +75,12 @@ constexpr TextSpec textSpec(TextStyle s) {
         case TextStyle::AbOn: return {kTmd, 560.f, 0.f, 0.f, 0.f, kPearl};
         // .ab span: the .ab rule itself, body weight and axes
         case TextStyle::AbOff: return {kTmd, 400.f, 0.f, 0.f, 0.f, kDim};
+        // design/concepts/auto.html. .btn { font: 520 14px; color: var(--pearl) }
+        case TextStyle::Pill: return {14.f, 520.f, 0.f, 0.f, 0.f, kPearl};
+        // the sentence: 72px, 340, 'FLAR' 60, letter-spacing -.018em
+        case TextStyle::ReadAloud: return {72.f, 340.f, 60.f, 0.f, -0.018f, kPearl};
+        // the two sides' headings: 32px, 340, 'FLAR' 60
+        case TextStyle::Side: return {kTxl, 340.f, 60.f, 0.f, 0.f, kPearl};
     }
     return {kTmd, 400.f, 0.f, 0.f, 0.f, kPearl};
 }

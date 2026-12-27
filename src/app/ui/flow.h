@@ -53,9 +53,21 @@ public:
     // window, so this process no longer holds the program folder.
     virtual bool startUninstall() = 0;
     virtual void quit() = 0;
+    // This copy can update itself: it is the installed one, and its build carries the update key.
+    virtual bool canUpdate() = 0;
+    virtual bool updatesOn() = 0;
+    virtual void setUpdates(bool on) = 0;
+    // Downloads the version setUpdate named and starts it; updateDone reports how that ended.
+    virtual void startUpdate() = 0;
 };
 
-enum class SheetKind { None, Install, AddMic, RemoveMic, NotSupported, Working, Problem, SaveVoice, Reapply, About, Uninstall };
+// How an update ended while this window is still open (a good one closes it).
+enum class UpdateEnd { NoDownload, NotOurs, NoDisk, Installer };
+
+// What an --elevated install exit code means for the person, for an update.
+std::wstring updateExitText(int exitCode);
+
+enum class SheetKind { None, Install, AddMic, RemoveMic, NotSupported, Working, Problem, SaveVoice, Reapply, About, Uninstall, Update };
 
 // A sheet as it is drawn: a title, paragraphs, an optional one-line field and up to two buttons
 // (primary on the right, in the accent; secondary left of it). An empty label = no such button.
@@ -127,6 +139,13 @@ public:
     // An elevated add or remove is running; the window polls it and reports its exit code.
     bool waiting() const { return waiting_; }
     void elevatedDone(int exitCode);
+    // A newer version is ready to fetch. Quiet: it only lights the title bar's button and a menu row.
+    void setUpdate(std::wstring version, bool filterChanges);
+    bool updateReady() const { return !update_.empty() && !updating_; }
+    // The button or the menu row: straight to it, or a sheet first when calls will drop.
+    void askUpdate();
+    void updateDone(UpdateEnd, int exitCode = 0);
+
     // The window closed while an add ran: mics still queued (a re-apply) are dropped.
     void stopQueue() { queue_.clear(); }
 
@@ -154,6 +173,9 @@ private:
     MicRow target_;                 // the mic a sheet or a running elevation is about
     std::vector<MicRow> reapply_;   // the re-apply offer, then its queue
     std::vector<MicRow> queue_;
+    void beginUpdate();
+    std::wstring update_;  // the version on offer
+    bool updateDrops_ = false, updating_ = false;
     enum class Op { Add, Remove, Install };
     Op op_ = Op::Add;
     bool waiting_ = false;
