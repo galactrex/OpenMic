@@ -7,7 +7,7 @@
 namespace om::ui::str {
 
 // The version shown in About. Release work sets it (with the Apps & Features entry).
-inline constexpr wchar_t kVersion[] = L"1.1.1";
+inline constexpr wchar_t kVersion[] = L"1.1.2";
 
 // fill(L"Add OpenMic to {name}?", L"{name}", L"Line")
 inline std::wstring fill(std::wstring_view text, std::wstring_view key, std::wstring_view value) {

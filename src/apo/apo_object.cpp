@@ -48,7 +48,8 @@ namespace {
 constexpr ULONGLONG kOwnerTimeoutMs = 500;
 // The app beats every second; older than this, nobody is reading the ring.
 constexpr ULONGLONG kAppTimeoutMs = 5000;
-// The chain is sized for this many channels at most; wider formats are refused at lock time.
+// The chain is sized for this many channels at most: the LFX refuses wider formats at lock time,
+// and a wider SFX passes audio through.
 constexpr DWORD kMaxChainChannels = 8;
 
 // CRegAPOProperties<1> ends in a zero-length array of extra interface IDs; with one interface it
@@ -180,6 +181,17 @@ bool acceptsFormat(const UNCOMPRESSEDAUDIOFORMAT& f, Role role) {
            (role == Role::Sfx || f.dwSamplesPerFrame <= kMaxChainChannels);
 }
 
+// SharedBlock::lfxSeen. The | 1 keeps a stamp from ever reading as "never", and applied to both
+// sides it keeps the age from going negative.
+void markLfx(SharedBlock& b, ULONGLONG now) {
+    b.lfxSeen.store(static_cast<uint32_t>(now) | 1u, std::memory_order_relaxed);
+}
+
+bool lfxRunning(const SharedBlock& b, ULONGLONG now) {
+    const uint32_t stamp = b.lfxSeen.load(std::memory_order_relaxed);
+    return stamp != 0 && (static_cast<uint32_t>(now) | 1u) - stamp < kOwnerTimeoutMs;
+}
+
 bool sameFormat(const UNCOMPRESSEDAUDIOFORMAT& a, const UNCOMPRESSEDAUDIOFORMAT& b) {
     return a.guidFormatType == b.guidFormatType && a.dwSamplesPerFrame == b.dwSamplesPerFrame &&
            a.dwBytesPerSampleContainer == b.dwBytesPerSampleContainer &&
@@ -293,12 +305,10 @@ STDMETHODIMP ApoObject::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
         }
 
         mappingName_ = apoMappingName(guid);
-        if (role_ == Role::Lfx) {
-            micFile_ = apoMicFile(guid);
-            if (micFile_.empty() || mappingName_.empty())
-                OM_TRACE("Initialize: endpoint GUID \"%ls\" unusable; running as safe bypass", guid.c_str());
-        }
-        if (!chainOriginal(guid, pbyData, cbDataSize) && role_ == Role::Sfx) mappingName_.clear();
+        micFile_ = apoMicFile(guid);
+        if (micFile_.empty() || mappingName_.empty())
+            OM_TRACE("Initialize: endpoint GUID \"%ls\" unusable; running as safe bypass", guid.c_str());
+        chainOriginal(guid, pbyData, cbDataSize);
     } catch (const std::bad_alloc&) {
         return E_OUTOFMEMORY;
     }
@@ -364,34 +374,27 @@ STDMETHODIMP ApoObject::LockForProcess(UINT32 u32NumInputConnections, APO_CONNEC
     fs_ = in.fFramesPerSecond;
     channels_ = in.dwSamplesPerFrame;
     maxFrames_ = ppInputConnections[0]->u32MaxFrameCount;
-    if (role_ == Role::Sfx) {
-        if (!mappingName_.empty()) {
-            mapping_ = sys::createOrOpenMapping(mappingName_, &block_);
-            if (!mapping_) OM_TRACE("LockForProcess: mapping unavailable (error %lu)", GetLastError());
-        }
-        lockInner(u32NumInputConnections, ppInputConnections, u32NumOutputConnections, ppOutputConnections);
-        latencyHns_.store(inner_.latency(), std::memory_order_relaxed);
-        OM_TRACE("LockForProcess: %.0f Hz / %u ch / %u frames, passthrough%s", fs_, channels_, maxFrames_,
-                 inner_.locked() ? " after the vendor SFX" : "");
-        return S_OK;
-    }
+    sfxChain_ = false;
 
     try {
-        if (!chain_.prepare(fs_, static_cast<int>(channels_), static_cast<int>(maxFrames_))) {
+        // The SFX takes any width, the chain at most kMaxChainChannels: a wider SFX stays passthrough.
+        chainReady_ = channels_ <= kMaxChainChannels &&
+                      chain_.prepare(fs_, static_cast<int>(channels_), static_cast<int>(maxFrames_));
+        if (!chainReady_ && role_ == Role::Lfx) {
             OM_TRACE("LockForProcess: chain refused %.0f Hz / %u ch / %u frames", fs_, channels_, maxFrames_);
             CBaseAudioProcessingObject::UnlockForProcess();
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
-        mono_.assign(maxFrames_, 0.0f);
-
-        dsp::ChainParams params{};
-        if (!loadSettings(micFile_, params)) {
-            OM_TRACE("LockForProcess: no usable settings file; safe bypass until the app sends settings");
-            params = safeBypass();
+        if (chainReady_) {
+            mono_.assign(maxFrames_, 0.0f);
+            dsp::ChainParams params{};
+            if (!loadSettings(micFile_, params)) {
+                OM_TRACE("LockForProcess: no usable settings file; safe bypass until the app sends settings");
+                params = safeBypass();
+            }
+            chain_.setParams(params);
+            chain_.setBypass(false);
         }
-        chain_.setParams(params);
-        chain_.setBypass(false);
-        storeLatency();
         appliedSeq_ = 0;
 
         token_ = newToken(this);
@@ -400,8 +403,15 @@ STDMETHODIMP ApoObject::LockForProcess(UINT32 u32NumInputConnections, APO_CONNEC
             if (!mapping_) OM_TRACE("LockForProcess: mapping unavailable (error %lu)", GetLastError());
         }
         if (block_) {
+            const ULONGLONG now = GetTickCount64();
             seenBeat_ = block_->ownerBeat.load(std::memory_order_relaxed);
-            seenBeatAt_ = GetTickCount64();
+            seenBeatAt_ = now;
+            // Stamped at lock, before any block runs, so an SFX ahead of this LFX in the graph
+            // already stays passthrough for the stream's first block.
+            if (role_ == Role::Lfx) markLfx(*block_, now);
+            // Without the block the SFX cannot know whether an LFX runs, and passthrough never
+            // processes the voice twice. APOProcess decides again on every block.
+            sfxChain_ = role_ == Role::Sfx && chainReady_ && !lfxRunning(*block_, now);
         }
         lockInner(u32NumInputConnections, ppInputConnections, u32NumOutputConnections, ppOutputConnections);
         storeLatency();
@@ -410,8 +420,12 @@ STDMETHODIMP ApoObject::LockForProcess(UINT32 u32NumInputConnections, APO_CONNEC
         CBaseAudioProcessingObject::UnlockForProcess();
         return E_OUTOFMEMORY;
     }
-    OM_TRACE("LockForProcess: %.0f Hz / %u ch / %u frames, latency %d frames", fs_, channels_, maxFrames_,
-             chain_.latencyFrames());
+    if (role_ == Role::Sfx)
+        OM_TRACE("LockForProcess: %.0f Hz / %u ch / %u frames, %s%s", fs_, channels_, maxFrames_,
+                 sfxChain_ ? "chain (no LFX running)" : "passthrough", inner_.locked() ? " after the vendor SFX" : "");
+    else
+        OM_TRACE("LockForProcess: %.0f Hz / %u ch / %u frames, latency %d frames", fs_, channels_, maxFrames_,
+                 chain_.latencyFrames());
     return S_OK;
 }
 
@@ -428,7 +442,7 @@ STDMETHODIMP ApoObject::UnlockForProcess() {
 STDMETHODIMP ApoObject::Reset() {
     const HRESULT hr = CBaseAudioProcessingObject::Reset();
     if (SUCCEEDED(hr) && m_bIsLocked) {
-        if (role_ == Role::Lfx) chain_.reset();
+        chain_.reset();
         inner_.reset();
     }
     return hr;
@@ -443,9 +457,10 @@ STDMETHODIMP ApoObject::GetLatency(HNSTIME* pTime) {
 // RT-safe; called wherever the chain's latency may have changed (lock and parameter changes).
 // The vendor runs first, so the engine hears both delays.
 void ApoObject::storeLatency() {
-    if (fs_ > 0.0)
-        latencyHns_.store(static_cast<HNSTIME>(std::llround(chain_.latencyFrames() * 1e7 / fs_)) + inner_.latency(),
-                          std::memory_order_relaxed);
+    if (fs_ <= 0.0) return;
+    const int chainFrames = runsChain() ? chain_.latencyFrames() : 0;
+    latencyHns_.store(static_cast<HNSTIME>(std::llround(chainFrames * 1e7 / fs_)) + inner_.latency(),
+                      std::memory_order_relaxed);
 }
 
 HRESULT ApoObject::refuseFormats(IAudioMediaType* opposite, IAudioMediaType* requested,
@@ -506,17 +521,34 @@ STDMETHODIMP_(void) ApoObject::APOProcess(UINT32, APO_CONNECTION_PROPERTY** ppIn
     const bool valid = mid.u32BufferFlags == BUFFER_VALID;
     out->u32ValidFrameCount = frames;
 
-    if (role_ == Role::Sfx) {
-        if (valid && dst != src) std::memcpy(dst, src, bytes);
-        out->u32BufferFlags = valid ? BUFFER_VALID : BUFFER_SILENT;
-        return;
+    SharedBlock* b = block_;
+    if (role_ == Role::Lfx) {
+        if (b) markLfx(*b, GetTickCount64());
+    } else {
+        const bool chain = chainReady_ && b && !lfxRunning(*b, GetTickCount64());
+        if (chain != sfxChain_) {
+            sfxChain_ = chain;
+            if (chain) {
+                // The chain sat idle while the LFX ran; whatever state it holds is from back then.
+                chain_.reset();
+            } else {
+                // The LFX is back: hand it the block now instead of after the owner timeout.
+                uint64_t mine = token_;
+                if (b) b->ownerToken.compare_exchange_strong(mine, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+            }
+            storeLatency();
+        }
+        if (!sfxChain_) {
+            if (valid && dst != src) std::memcpy(dst, src, bytes);
+            out->u32BufferFlags = valid ? BUFFER_VALID : BUFFER_SILENT;
+            return;
+        }
     }
 
     // The engine thread's FP mode belongs to the engine; denormal flushing is ours for this call only.
     const unsigned csr = _mm_getcsr();
     _mm_setcsr(csr | _MM_FLUSH_ZERO_ON | _MM_DENORMALS_ZERO_ON);
 
-    SharedBlock* b = block_;
     if (b) applyShared(*b);
     if (valid) {
         chain_.process(src, dst, static_cast<int>(frames));

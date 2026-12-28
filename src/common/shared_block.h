@@ -27,7 +27,10 @@ struct SharedBlock {
     std::atomic<uint64_t> paramSeq;  // seqlock: odd while writing
     dsp::ChainParams params;
     std::atomic<uint32_t> abBypass;  // momentary B (D3); not saved
-    uint32_t reserved1;              // aligns appHeartbeat
+    // APO -> APO: an LFX instance stamps (uint32 GetTickCount64) | 1 at lock and every block; 0 =
+    // never. The SFX runs the chain only while no LFX stamp is fresh. It sits where padding before
+    // appHeartbeat was, so the layout does not move.
+    std::atomic<uint32_t> lfxSeen;
     std::atomic<uint64_t> appHeartbeat;  // app writes GetTickCount64 every second
     // APO -> app
     std::atomic<uint64_t> ownerToken;  // instance that writes meters/ring (see Task 11)

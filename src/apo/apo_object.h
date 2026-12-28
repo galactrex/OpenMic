@@ -1,8 +1,12 @@
 #pragma once
-// The OpenMic APO object. One class serves both CLSIDs: as the LFX it runs the voice chain, as the
-// SFX it passes audio through, so the chain never runs twice on one endpoint. When the slot held a
-// vendor APO before OpenMic (the mic's .backup file says so), that APO runs first, inside this
-// object (inner_apo.h); if it cannot, its slot is passthrough and chainFailed is raised.
+// The OpenMic APO object. One class serves both CLSIDs. The LFX always runs the voice chain. The
+// SFX runs it only while no LFX instance runs on the endpoint: on some endpoints Windows never
+// loads the legacy LFX slot (seen on a mic whose driver fills the modern SFX and MFX slots), and
+// there the SFX is the only place the chain can run; where the LFX runs too, the SFX passes audio
+// through, so the chain runs once either way.
+// The LFX tells the SFX it is running through SharedBlock::lfxSeen. When the slot held a vendor APO
+// before OpenMic (the mic's .backup file says so), that APO runs first, inside this object
+// (inner_apo.h); if it cannot, its slot is passthrough and chainFailed is raised.
 //
 // Realtime rules for APOProcess: no allocation, no lock, no I/O, no system call beyond
 // GetTickCount64, and no COM call beyond the vendor APO's own APOProcess. Everything it touches is
@@ -74,6 +78,7 @@ private:
     bool chainOriginal(const std::wstring& guid, BYTE* initData, UINT32 cb);
     void lockInner(UINT32 numIn, APO_CONNECTION_DESCRIPTOR** in, UINT32 numOut, APO_CONNECTION_DESCRIPTOR** out);
     void storeLatency();
+    bool runsChain() const { return role_ == Role::Lfx || sfxChain_; }
     void releaseMapping() noexcept;
     void applyShared(const common::SharedBlock& b);
     void publish(common::SharedBlock& b, const float* out, UINT32 frames);
@@ -86,14 +91,14 @@ private:
     LONG ref_ = 1;
 
     // Resolved in Initialize from the endpoint GUID; empty when there is none or it is malformed.
-    // The SFX keeps a mapping name only while it hosts (or failed to host) a vendor SFX, to raise
-    // chainFailed; a plain passthrough SFX never maps the block.
     std::wstring dataDir_, micFile_, mappingName_;
 
     // The vendor APO this slot held before OpenMic, run ahead of our own stage.
     InnerApo inner_;
 
     dsp::Chain chain_;
+    bool chainReady_ = false;  // the chain is prepared for the locked format (an SFX may be wider)
+    bool sfxChain_ = false;    // SFX only: no LFX runs, so this instance runs the chain
     double fs_ = 0.0;
     UINT32 channels_ = 0;
     UINT32 maxFrames_ = 0;
