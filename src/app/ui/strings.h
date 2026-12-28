@@ -7,7 +7,7 @@
 namespace om::ui::str {
 
 // The version shown in About. Release work sets it (with the Apps & Features entry).
-inline constexpr wchar_t kVersion[] = L"1.1.0";
+inline constexpr wchar_t kVersion[] = L"1.1.1";
 
 // fill(L"Add OpenMic to {name}?", L"{name}", L"Line")
 inline std::wstring fill(std::wstring_view text, std::wstring_view key, std::wstring_view value) {
@@ -34,6 +34,8 @@ inline constexpr wchar_t kRumbleAxis[] = L"Rumble cut ";
 inline constexpr wchar_t kNotHearing[] = L"Say something to see your voice here";
 inline constexpr wchar_t kNotAdded[] = L"Add OpenMic to this mic from the Mic menu";
 inline constexpr wchar_t kNotSupportedHere[] = L"This mic is not supported yet. Pick another one";
+inline constexpr wchar_t kNoFilter[] = L"OpenMic isn’t running on this mic. Restart the PC";
+inline constexpr wchar_t kMicBlocked[] = L"Windows blocked this mic. Allow it under Privacy";
 
 // The chain row: titles, units and the small line under each value.
 inline constexpr wchar_t kStageTitles[6][16] = {L"Rumble cut", L"Gate", L"De-esser", L"Compressor", L"Limiter", L"Output"};

@@ -1,5 +1,6 @@
 #pragma once
-// Auto's recording and playback through WASAPI, in shared mode so nobody else loses the device.
+// Auto's recording, the window's mic hold (app/ui/hold.h) and Auto's playback through WASAPI, in
+// shared mode so nobody else loses the device.
 // Each runs on a thread of its own; every call here returns at once except stop, which waits for
 // that thread (a few milliseconds). Samples live in memory only.
 #include <atomic>
@@ -14,8 +15,10 @@ namespace om::sound {
 class Recorder {
 public:
     ~Recorder() { stop(); }
-    void start(const std::wstring& endpointGuid);
+    // keep = false: the mic is only kept open (so OpenMic's filter runs); what comes in is dropped.
+    void start(const std::wstring& endpointGuid, bool keep = true);
     void stop();
+    bool failed() const { return failed_; }
     // Appends what came in since the last call, interleaved. The format stays 0 until the mic is
     // open. False: the mic could not be opened, or went away.
     bool read(std::vector<float>& out, double& fs, int& channels);
@@ -25,6 +28,7 @@ private:
 
     std::thread thread_;
     std::atomic<bool> quit_{false}, failed_{false};
+    bool keep_ = true;  // set before the thread starts
     std::mutex mutex_;
     std::vector<float> in_;
     double fs_ = 0;

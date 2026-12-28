@@ -108,7 +108,7 @@ if(OM_BUILD_TESTS)
         OM_APO_TEST_DATA_DIR="${OM_APO_TEST_DATA_DIR}")
     add_dependencies(om_tests_apo OpenMicApo om_test_apo om_test_vendor_apo)
     om_add_test(om_tests_ui tests/ui/test_font.cpp tests/ui/test_titlebar.cpp tests/ui/test_topbar.cpp tests/ui/test_gfx.cpp tests/ui/test_text_style.cpp
-        tests/ui/test_render_still.cpp tests/ui/test_link.cpp tests/ui/test_waterfall.cpp tests/ui/test_model.cpp tests/ui/test_input.cpp tests/ui/test_live.cpp tests/ui/test_flow.cpp tests/ui/test_instance.cpp tests/ui/test_uia.cpp tests/ui/test_autoflow.cpp)
+        tests/ui/test_render_still.cpp tests/ui/test_link.cpp tests/ui/test_waterfall.cpp tests/ui/test_model.cpp tests/ui/test_input.cpp tests/ui/test_live.cpp tests/ui/test_flow.cpp tests/ui/test_instance.cpp tests/ui/test_uia.cpp tests/ui/test_autoflow.cpp tests/ui/test_hold.cpp)
     target_link_libraries(om_tests_ui PRIVATE omui)
     # The still test reads the committed concept stills and fixture from the source tree and writes
     # its renders (and failing-tile reports) under the build tree.

@@ -41,9 +41,10 @@ struct MixFormat {
 
 }  // namespace
 
-void Recorder::start(const std::wstring& guid) {
+void Recorder::start(const std::wstring& guid, bool keep) {
     stop();
     quit_ = failed_ = false;
+    keep_ = keep;
     in_.clear();
     fs_ = 0;
     channels_ = 0;
@@ -98,7 +99,7 @@ void Recorder::run(std::wstring guid) {
             UINT32 frames = 0;
             DWORD flags = 0;
             if (FAILED(hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
-            {
+            if (keep_) {
                 const std::lock_guard lock(mutex_);
                 const size_t n = size_t(frames) * format.wf->nChannels;
                 const float* f = reinterpret_cast<const float*>(data);

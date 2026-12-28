@@ -13,6 +13,7 @@
 #include "app/ui/draw_util.h"
 #include "app/ui/flow.h"
 #include "app/ui/gfx.h"
+#include "app/ui/hold.h"
 #include "app/ui/input.h"
 #include "app/ui/instance.h"
 #include "app/ui/layout.h"
@@ -176,6 +177,17 @@ private:
     std::future<tune::Take> thinking_;
 };
 
+// The window's own recording of the selected mic (hold.h), so the filter runs without a call open.
+class Holder : public HoldHost {
+public:
+    void open(const std::wstring& guid) override { mic_.start(guid, false); }
+    void close() override { mic_.stop(); }
+    bool failed() override { return mic_.failed(); }
+
+private:
+    sound::Recorder mic_;
+};
+
 // Accessible item ids (uia.h): stable for as long as an item is shown.
 namespace acc {
 constexpr int kMic = 1, kVoice = 2, kCompare = 3, kPower = 4, kMore = 5, kUpdate = 6, kAuto = 7, kBand = 10, kStage = 20,
@@ -254,6 +266,9 @@ private:
     Flow flow_;
     Sounds sounds_;
     AutoFlow auto_;
+    Holder holder_;  // outlives hold_, which closes it
+    MicHold hold_{holder_};
+    bool autoSoon_ = false;  // Auto's recording is about to make the filter start
     HANDLE elevated_ = nullptr;  // the running --elevated add-mic / remove-mic
     bool tray_ = false, trayShown_ = false;
     bool moreHot_ = false, updateHot_ = false;
@@ -305,12 +320,12 @@ void Host::selectMic(const MicRow& m) { w_.live_.selectMic(m.guid, m.name); }
 void Host::clearChainFailed() { w_.live_.link().clearChainFailed(); }
 
 void Sounds::openMic() {
-    w_.live_.expectSoon(true);
+    w_.autoSoon_ = true;
     mic_.start(w_.live_.model().mic());
 }
 void Sounds::closeMic() {
     mic_.stop();
-    w_.live_.expectSoon(false);
+    w_.autoSoon_ = false;
 }
 // The switch to B went into the block when it opened; a filter that runs reads it within 10 ms.
 bool Sounds::micIsRaw() { return w_.live_.hearing(); }
@@ -801,7 +816,10 @@ void Window::resize() {
 
 void Window::frame(bool isVisible) {
     rail_.showUpdate(updateShown());
+    live_.expectSoon(autoSoon_ || hold_.starting());
     live_.frame(nowSec(), isVisible);
+    const MicRow* mic = flow_.selectedMic();
+    hold_.tick(nowSec(), isVisible, live_.model().mic(), mic && mic->kind == MicKind::Ours, live_.hearing());
     const AutoStage was = auto_.stage();
     auto_.tick(nowSec(), isVisible);
     if (auto_.stage() != was) tellFocus();
@@ -836,7 +854,7 @@ void Window::render() {
     if (!screen_.top.powerOn && !auto_.open()) drawPowerOffVeil(gfx_, layout_);
     if (!live_.hearing() && !auto_.open()) {
         const MicRow* mic = flow_.selectedMic();
-        drawNotHearing(gfx_, layout_, notHearingText(mic ? mic->kind : MicKind::Ours));
+        drawNotHearing(gfx_, layout_, waitingText(mic ? mic->kind : MicKind::Ours, hold_.says()));
     }
     if (input_.focusVisible() && !flow_.modal() && !auto_.open()) drawFocus();
     rail_.drawMore(gfx_, layout_.width, moreHot_ || flow_.menu().kind == MenuKind::App);
