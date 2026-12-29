@@ -6,6 +6,8 @@
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-A9C9FF?labelColor=0A1226)](#faq)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-A9C9FF?labelColor=0A1226)](LICENSE)
 
+Website: [galactrex.com/products/openmic](https://galactrex.com/products/openmic/)
+
 ![OpenMic window: a live voiceprint of the mic with a six-band EQ curve over it, and the rumble cut, gate, de-esser, compressor, limiter and output stages below](assets/openmic.png)
 
 ## Why OpenMic
